@@ -12,11 +12,14 @@ const ADMIN_REFERRAL_CODE = process.env.ADMIN_REFERRAL_CODE;
 const JWT_ACCESS_TOKEN = process.env.JWT_ACCESS_TOKEN;
 const KONTOR_INVITE_EMAIL_TEMPLATE_ID = 163;
 
+// Our own codes stay 6 characters, no prefix — Kontor reserves "GS-" for the
+// codes it generates itself (sent as own_referral_code), so the two
+// namespaces never collide and own_referral_code is used as-is when present.
 const generateReferralCode = () => Math.random().toString(36).substring(2, 8).toUpperCase();
 
 // Kept for our own internal/admin use (not part of the Kontor contract —
-// Kontor references brokers by our own broker_id going forward).
-const generateMlmCustomerNumber = (brokerId) => `M-${10000 + Number(brokerId)}`;
+// Kontor references brokers/affiliates by our own id going forward).
+const generateCustomerNumber = (prefix, id) => `${prefix}${10000 + Number(id)}`;
 
 const sendInvitationEmail = async (user, languageForApi) => {
   const token = jwt.sign(
@@ -68,6 +71,8 @@ const RegisterKontorBroker = async (req, res) => {
       approved_at,
       package: kontorPackage,
       referralCode,
+      own_referral_code,
+      account_type,
       company = {},
       contact = {},
       bank,
@@ -76,53 +81,65 @@ const RegisterKontorBroker = async (req, res) => {
     const { legal_name, legal_form, street, postcode, city, country, vat_id, vat_id_verified_at, tax_number } = company;
     const { name: contactName, email, phone, language } = contact;
 
-    if (!external_ref || !status || !legal_name || !postcode || !city || !country || !contactName || !email) {
+    // account_type: "affiliate" branches into the affiliates table instead
+    // of brokers — everything else about the Kontor contract is identical.
+    const isAffiliate = String(account_type || "broker").toLowerCase().trim() === "affiliate";
+    const TargetModel = isAffiliate ? db.Affiliates : db.Brokers;
+
+    // A private individual has no legal_name — contact.name stands in for
+    // it (as the company name / mystorekey source) instead.
+    const isIndividual = String(legal_form || "").toLowerCase().trim() === "individual";
+    const effectiveLegalName = legal_name || (isIndividual ? contactName : null);
+
+    if (!external_ref || !status || !effectiveLegalName || !postcode || !city || !country || !contactName || !email) {
       return kontorError(
         res,
         400,
         "VALIDATION_ERROR",
-        "Missing required fields: external_ref, status, company.legal_name, company.postcode, company.city, company.country, contact.name, contact.email"
+        "Missing required fields: external_ref, status, company.legal_name (or company.legal_form: \"individual\" with contact.name), company.postcode, company.city, company.country, contact.name, contact.email"
       );
     }
 
     // Idempotency: a retried call with the same external_ref returns the
-    // existing broker (created: false) instead of creating a duplicate.
-    const existingBroker = await db.Brokers.findOne({
+    // existing broker/affiliate (created: false) instead of creating a duplicate.
+    const existing = await TargetModel.findOne({
       where: { source: "kontor", external_ref: String(external_ref) },
     });
-    if (existingBroker) {
+    if (existing) {
       return res.status(200).json({
         success: true,
-        broker_id: existingBroker.id,
-        user_id: existingBroker.user_id,
-        referral_code: existingBroker.referral_code,
+        account_type: isAffiliate ? "affiliate" : "broker",
+        ...(isAffiliate ? { affiliate_id: existing.id } : { broker_id: existing.id }),
+        user_id: existing.user_id,
+        referral_code: existing.referral_code,
         created: false,
       });
     }
 
     const existingUserByEmail = await db.Users.findOne({ where: { user_email: email } });
     if (existingUserByEmail) {
-      // If that user is already a Kontor-sourced broker, hand back its
-      // broker_id/user_id instead of erroring, so a repeat registration
+      // If that user is already a Kontor-sourced broker/affiliate, hand back
+      // its id/user_id instead of erroring, so a repeat registration
       // (different external_ref, same person) is still go-live-safe.
-      const existingBrokerForEmail = await db.Brokers.findOne({
+      const existingRecordForEmail = await TargetModel.findOne({
         where: { source: "kontor", user_id: existingUserByEmail.ID },
       });
-      if (existingBrokerForEmail) {
+      if (existingRecordForEmail) {
         return res.status(200).json({
           success: true,
           code: "ALREADY_EXISTS",
-          message: "A broker with this email already exists. Returning the existing broker_id.",
-          broker_id: existingBrokerForEmail.id,
-          user_id: existingBrokerForEmail.user_id,
-          referral_code: existingBrokerForEmail.referral_code,
+          message: `A ${isAffiliate ? "affiliate" : "broker"} with this email already exists. Returning the existing record.`,
+          account_type: isAffiliate ? "affiliate" : "broker",
+          ...(isAffiliate ? { affiliate_id: existingRecordForEmail.id } : { broker_id: existingRecordForEmail.id }),
+          user_id: existingRecordForEmail.user_id,
+          referral_code: existingRecordForEmail.referral_code,
           created: false,
         });
       }
       return kontorError(res, 400, "ALREADY_EXISTS", "A user with this email already exists. Please use a different email address.");
     }
 
-    const mystorekey = String(legal_name).replace(/ /g, "_");
+    const mystorekey = String(effectiveLegalName).replace(/ /g, "_");
     const existingUserByMyStore = await db.Users.findOne({ where: { mystorekey } });
     if (existingUserByMyStore) {
       return kontorError(res, 400, "ALREADY_EXISTS", "This company name is already taken. Please choose a different company name.");
@@ -139,14 +156,14 @@ const RegisterKontorBroker = async (req, res) => {
       if (languageStr === "de" || languageStr === "de-de") languageForApi = "de-DE";
     }
 
-    // Kontor never sends a password — every Kontor broker gets a random
-    // unguessable password plus an invitation email to set their real one.
+    // Kontor never sends a password — every Kontor broker/affiliate gets a
+    // random unguessable password plus an invitation email to set their real one.
     const randomPassword = crypto.randomBytes(24).toString("hex");
     const effectiveUsername = `kontor_${email.split("@")[0]}_${Date.now().toString(36)}`;
 
     const registrationResult = await createStoreUser({
       u_display_name: contactName,
-      u_company: legal_name,
+      u_company: effectiveLegalName,
       u_contact_person: contactName,
       u_street: street,
       u_location: city,
@@ -161,7 +178,9 @@ const RegisterKontorBroker = async (req, res) => {
       language: languageForApi,
       u_date: new Date().toISOString().split("T")[0],
       legalStatus: legal_form,
-      role_id: 2,
+      // Same login mechanism either way — only the role differs, matching
+      // our own AFFILIATE role (3) used by the in-house affiliate signup.
+      role_id: isAffiliate ? 3 : 2,
     });
 
     if (!registrationResult.success) {
@@ -171,11 +190,15 @@ const RegisterKontorBroker = async (req, res) => {
     const user_id = registrationResult.data.user_id;
 
     // "activated" (Kontor's confirmed initial status) grants immediate,
-    // active access — Kontor-approved brokers skip our normal pending step.
+    // active access — Kontor-approved brokers/affiliates skip our normal pending step.
     await db.Users.update({ user_status: mapStatusToUserStatus(status) }, { where: { ID: user_id } });
 
-    const newReferralCode = generateReferralCode();
-    const broker = await db.Brokers.create({
+    // Kontor generates its own code (GS- prefix) for people who register
+    // with them and sends it as own_referral_code — we store and use that
+    // exact value as-is rather than generating our own when it's present.
+    const newReferralCode = (own_referral_code && String(own_referral_code).trim()) || generateReferralCode();
+
+    const record = await TargetModel.create({
       user_id,
       parent_id: isAdminParent ? null : parentBroker?.id || null,
       referral_code: newReferralCode,
@@ -188,7 +211,7 @@ const RegisterKontorBroker = async (req, res) => {
     });
 
     // Kept for our own internal reference only — not part of the Kontor contract.
-    await broker.update({ mlm_customer_number: generateMlmCustomerNumber(broker.id) });
+    await record.update({ mlm_customer_number: generateCustomerNumber(isAffiliate ? "A-" : "M-", record.id) });
 
     if (db.UserReferrals) {
       await db.UserReferrals.create({
@@ -212,8 +235,8 @@ const RegisterKontorBroker = async (req, res) => {
     }
 
     // Kontor-specific / VAT / tax metadata that doesn't warrant its own
-    // broker column — vat_id_verified_at tracked per Christian's "so you
-    // know whether a broker is EU-based and VAT-registered" requirement.
+    // broker/affiliate column — vat_id_verified_at tracked per Christian's
+    // "so you know whether a broker is EU-based and VAT-registered" requirement.
     const metaToSave = {
       kontor_organisation_id: organisation_id,
       kontor_package: kontorPackage,
@@ -245,11 +268,12 @@ const RegisterKontorBroker = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      broker_id: broker.id,
+      account_type: isAffiliate ? "affiliate" : "broker",
+      ...(isAffiliate ? { affiliate_id: record.id } : { broker_id: record.id }),
       user_id,
       // The exact value to send as referralCode when registering this
-      // broker's own referred partners — resolveParentByReferralCode looks
-      // up brokers by this column, so nothing else will match.
+      // broker's/affiliate's own referred partners — resolveParentByReferralCode
+      // looks up brokers/affiliates by this column, so nothing else will match.
       referral_code: newReferralCode,
       created: true,
     });

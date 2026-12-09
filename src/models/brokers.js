@@ -111,12 +111,12 @@ const Brokers = sequelize.define(
       comment: "Source system's own broker ID, used for idempotent creation/lookup.",
     },
     kontor_status: {
-      type: Sequelize.STRING(20),
+      type: Sequelize.STRING(50),
       allowNull: true,
       comment: "Raw status string as sent by Kontor (e.g. approved/activated/blocked/terminated). Separate from user_status so other account types aren't affected.",
     },
     mlm_customer_number: {
-      type: Sequelize.STRING(20),
+      type: Sequelize.STRING(50),
       allowNull: true,
       unique: true,
       comment: "Our own 'M-XXXXX' identifier, generated on creation and returned to Kontor — they store it and send it with every later call for this broker.",

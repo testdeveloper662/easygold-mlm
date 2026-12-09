@@ -190,8 +190,8 @@ module.exports = {
   "/api/v1/kontor/broker/register": {
     post: {
       tags: ["Kontor Integration"],
-      summary: "Register a Kontor-sourced broker",
-      description: `Creates a broker directly active (per Kontor's "activated" status), since Kontor already completed KYC on their side. Returns our own broker_id, which Kontor uses to reference this broker on every later call (capture-order, status, etc.) — external_ref is accepted as a fallback. Idempotent on external_ref: a retried call with the same value returns the existing broker with created:false. No password is ever sent — the broker is always emailed an invitation link to set one via the existing reset-password flow. Bank details, when sent, are stored AES-256-GCM encrypted and never returned in any read response. ${kontorSecurityNote}`,
+      summary: "Register a Kontor-sourced broker or affiliate",
+      description: `Creates a broker (default) or, with account_type: "affiliate", an affiliate — directly active (per Kontor's "activated" status), since Kontor already completed KYC on their side. Returns our own broker_id/affiliate_id, which Kontor uses to reference this record on every later call (capture-order, status, etc.) — external_ref is accepted as a fallback. Idempotent on external_ref: a retried call with the same value returns the existing record with created:false. No password is ever sent — the broker/affiliate is always emailed an invitation link to set one via the existing reset-password flow. Bank details, when sent, are stored AES-256-GCM encrypted and never returned in any read response. ${kontorSecurityNote}`,
       parameters: kontorSignatureHeaders,
       requestBody: {
         required: true,
@@ -201,15 +201,15 @@ module.exports = {
       },
       responses: {
         200: {
-          description: "Broker created (or already existed for this external_ref, created:false)",
+          description: "Broker/affiliate created (or already existed for this external_ref, created:false)",
           content: {
             "application/json": {
-              schema: { type: "object", properties: { success: { type: "boolean" }, broker_id: { type: "integer" }, user_id: { type: "integer" }, referral_code: { type: "string", description: "This broker's own referral code — send this exact value as referralCode when registering partners this broker refers. Also returned on the created:false idempotent-retry paths." }, created: { type: "boolean" } } },
-              example: { success: true, broker_id: 174, user_id: 43531, referral_code: "K3F9D2", created: true },
+              schema: { type: "object", properties: { success: { type: "boolean" }, account_type: { type: "string", enum: ["broker", "affiliate"] }, broker_id: { type: "integer", nullable: true }, affiliate_id: { type: "integer", nullable: true }, user_id: { type: "integer" }, referral_code: { type: "string", description: "This broker's/affiliate's own referral code — send this exact value as referralCode when registering partners it refers. Equal to own_referral_code when that was sent. Also returned on the created:false idempotent-retry paths." }, created: { type: "boolean" } } },
+              example: { success: true, account_type: "broker", broker_id: 174, user_id: 43531, referral_code: "K3F9D2", created: true },
             },
           },
         },
-        400: withKontorError("Missing required fields, invalid referralCode, or email/company already taken", "VALIDATION_ERROR", "Missing required fields: external_ref, status, company.legal_name, company.postcode, company.city, company.country, contact.name, contact.email"),
+        400: withKontorError("Missing required fields, invalid referralCode, or email/company already taken", "VALIDATION_ERROR", "Missing required fields: external_ref, status, company.legal_name (or company.legal_form: \"individual\" with contact.name), company.postcode, company.city, company.country, contact.name, contact.email"),
         ...unauthorizedResponses,
         500: internalErrorResponse,
       },

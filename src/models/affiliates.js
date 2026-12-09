@@ -53,6 +53,28 @@ const Affiliates = sequelize.define(
       type: Sequelize.STRING(255),
       allowNull: true,
     },
+    source: {
+      type: Sequelize.STRING(50),
+      allowNull: true,
+      comment: "External origin of this affiliate, e.g. 'kontor'. Null for affiliates created via our own signup flow.",
+    },
+    external_ref: {
+      type: Sequelize.STRING(255),
+      allowNull: true,
+      unique: true,
+      comment: "Source system's own affiliate ID, used for idempotent creation/lookup.",
+    },
+    kontor_status: {
+      type: Sequelize.STRING(50),
+      allowNull: true,
+      comment: "Raw status string as sent by Kontor (e.g. approved/activated/blocked/terminated). Separate from user_status so other account types aren't affected.",
+    },
+    mlm_customer_number: {
+      type: Sequelize.STRING(50),
+      allowNull: true,
+      unique: true,
+      comment: "Our own 'A-XXXXX' identifier, generated on creation and returned to Kontor — they store it and send it with every later call for this affiliate.",
+    },
     // untermaklervertrag_doc: {
     //   type: Sequelize.TEXT("long"),
     //   allowNull: true,

@@ -107,17 +107,19 @@ const applyKontorBrokerUpdate = async (broker, body) => {
 
 // Kontor references brokers/affiliates by our own broker_id/affiliate_id
 // going forward, with external_ref as a fallback (and mlm_customer_number
-// kept for our own internal/legacy use only). Brokers is checked first,
-// then Affiliates, both scoped to source: "kontor".
+// kept for our own internal/legacy use only). broker_id and affiliate_id
+// are two independent auto-increment counters, so they must never be
+// looked up interchangeably — an affiliate_id of 5 and a broker_id of 5 can
+// both legitimately exist as unrelated records. Whichever one the caller
+// actually sent is checked only against its own table.
 const findKontorBroker = async ({ broker_id, affiliate_id, external_ref, customer_no, mlm_customer_number }) => {
-  const id = broker_id ?? affiliate_id;
-  if (id) {
-    const broker = await db.Brokers.findOne({ where: { id, source: "kontor" } });
+  if (affiliate_id && db.Affiliates) {
+    const affiliate = await db.Affiliates.findOne({ where: { id: affiliate_id, source: "kontor" } });
+    if (affiliate) return affiliate;
+  }
+  if (broker_id) {
+    const broker = await db.Brokers.findOne({ where: { id: broker_id, source: "kontor" } });
     if (broker) return broker;
-    if (db.Affiliates) {
-      const affiliate = await db.Affiliates.findOne({ where: { id, source: "kontor" } });
-      if (affiliate) return affiliate;
-    }
   }
   const ref = external_ref ?? customer_no;
   if (ref) {

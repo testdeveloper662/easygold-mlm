@@ -2,6 +2,7 @@ const db = require("../../models");
 const { Op } = db.Sequelize;
 const { roundToTwoDecimalPlaces } = require("../../utils/Helper");
 const { parseNotes, getKontorStatus, resolveKontorOrderNumber } = require("../../utils/kontorReversalLabel");
+const { COMPANY_BILLED_KONTOR_TYPES } = require("../../utils/kontorOrderTypes");
 
 const MAX_LEVEL = 5;
 const RECENT_ORDERS_LIMIT = 5;
@@ -334,7 +335,8 @@ const GetDashboardData = async (req, res) => {
                   "gold_purchase",
                   "goldprice_fixing",
                   "dealer_purchasing",
-                  "dealer_purchasing_diamond"
+                  "dealer_purchasing_diamond",
+                  ...COMPANY_BILLED_KONTOR_TYPES
                 ]
               },
             },
@@ -377,6 +379,7 @@ const GetDashboardData = async (req, res) => {
                   "goldflex",
                   "easygoldtoken",
                   "primeinvest",
+                  ...COMPANY_BILLED_KONTOR_TYPES,
                 ],
               },
             },
@@ -391,6 +394,7 @@ const GetDashboardData = async (req, res) => {
                   "goldflex",
                   "easygoldtoken",
                   "primeinvest",
+                  ...COMPANY_BILLED_KONTOR_TYPES,
                 ],
               },
               is_payment_done: true,
@@ -480,7 +484,8 @@ const GetDashboardData = async (req, res) => {
               "gold_purchase",
               "goldprice_fixing",
               "dealer_purchasing",
-              "dealer_purchasing_diamond"
+              "dealer_purchasing_diamond",
+              ...COMPANY_BILLED_KONTOR_TYPES
             ]
           }
         },
@@ -598,6 +603,7 @@ const GetDashboardData = async (req, res) => {
       "goldflex",
       "easygoldtoken",
       "primeinvest",
+      ...COMPANY_BILLED_KONTOR_TYPES,
     ];
 
     const recentOrders = await Promise.all(recentOrdersResult.rows.map(async commission => {

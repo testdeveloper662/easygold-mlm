@@ -1,4 +1,5 @@
 const db = require("../../models");
+const { COMPANY_BILLED_KONTOR_TYPES } = require("../../utils/kontorOrderTypes");
 
 const GetExternalPayoutRequests = async (req, res) => {
     try {
@@ -24,7 +25,7 @@ const GetExternalPayoutRequests = async (req, res) => {
         const limitNum = parseInt(limit) || 10;
         const offset = (pageNum - 1) * limitNum;
 
-        const B2B_TYPES = ["my_store", "api", "landing_page", "gold_purchase", "gold_purchase_sell_orders", "goldprice_fixing", "dealer_purchasing", "dealer_purchasing_diamond"];
+        const B2B_TYPES = ["my_store", "api", "landing_page", "gold_purchase", "gold_purchase_sell_orders", "goldprice_fixing", "dealer_purchasing", "dealer_purchasing_diamond", ...COMPANY_BILLED_KONTOR_TYPES];
         const TYPE_MAPPING = {
             easygoldtoken: "EASYGOLD_TOKEN",
             primeinvest: "PRIMEINVEST",

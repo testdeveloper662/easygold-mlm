@@ -1,5 +1,6 @@
 const db = require("../models");
 const { roundToTwoDecimalPlaces } = require("./Helper");
+const { COMPANY_BILLED_KONTOR_TYPES } = require("./kontorOrderTypes");
 
 async function getBrokerCommissionTotals(broker) {
     const totals = {
@@ -39,7 +40,8 @@ async function getBrokerCommissionTotals(broker) {
         "gold_purchase_sell_orders",
         "goldprice_fixing",
         "dealer_purchasing",
-        "dealer_purchasing_diamond"
+        "dealer_purchasing_diamond",
+        ...COMPANY_BILLED_KONTOR_TYPES
     ];
 
     // 🔹 Map lowercase DB types → wallet keys
@@ -55,7 +57,10 @@ async function getBrokerCommissionTotals(broker) {
 
         // ✅ Handle B2B commissions
         if (B2B_TYPES.includes(orderType)) {
-            const isGoldLikeType = ["goldprice_fixing", "dealer_purchasing", "dealer_purchasing_diamond", "gold_purchase", "gold_purchase_sell_orders"].includes(orderType);
+            // Company-paid seller rows: the gold-like types, plus Kontor's
+            // company-billed types (subscription, storage), where Kontor
+            // collected the money and the seller kept nothing directly.
+            const isGoldLikeType = ["goldprice_fixing", "dealer_purchasing", "dealer_purchasing_diamond", "gold_purchase", "gold_purchase_sell_orders", ...COMPANY_BILLED_KONTOR_TYPES].includes(orderType);
             const method = Number(row.selected_payment_method);
             const option = Number(row.choose_payment_option);
             // Crypto(2)/FLIZPay(5) with option 1 or 2, OR option 4 with any method:
@@ -115,7 +120,8 @@ async function getAffiliateCommissionTotals(entity) {
         "gold_purchase_sell_orders",
         "goldprice_fixing",
         "dealer_purchasing",
-        "dealer_purchasing_diamond"
+        "dealer_purchasing_diamond",
+        ...COMPANY_BILLED_KONTOR_TYPES
     ];
 
     const TYPE_MAPPING = {

@@ -5,9 +5,15 @@ const { splitCommissionByPercent } = require("../../utils/kontorCommissionRoundi
 // orderType is now sent directly by Kontor (confirmed) — it already IS our
 // internal order_type string, no channel-name translation needed. This just
 // maps each one to the commission-percentage table's service_type label;
-// anything not listed here (including "subscription" until an admin
-// configures a dedicated row) falls back to the default [50,20,15,10,5]
-// split, same as every other order type with no DB-configured percentages.
+// anything not listed here (and any listed type, e.g. "subscription" or
+// "storage", until an admin configures a dedicated row) falls back to the
+// default [50,20,15,10,5] split, same as every other order type with no
+// DB-configured percentages.
+//
+// "storage": one record per paid storage bill. Kontor computes and bills the
+// fee and the broker markup itself; basis_net_cents already arrives as 50% of
+// the net storage fee plus 100% of the net markup, so nothing storage-specific
+// is calculated here. Credits come through capture-order/reverse as usual.
 const ORDER_TYPE_TO_SERVICE_TYPE = {
   my_store: "My Store",
   diamond_gemstone: "Diamond & Gemstone",
@@ -15,6 +21,7 @@ const ORDER_TYPE_TO_SERVICE_TYPE = {
   gold_purchase_sell_orders: "Gold Purchase",
   dealer_purchasing: "Dealer Purchasing",
   subscription: "Subscription",
+  storage: "Storage",
 };
 
 const BROKER_LEVELS = 5;
@@ -193,7 +200,8 @@ const CaptureKontorOrder = async (req, res) => {
         // "not applicable" sentinel; kontor_idempotency_key is the real key.
         order_id: 0,
         order_type: orderType,
-        product_type: "product",
+        // A storage record is a paid storage bill, not a product line.
+        product_type: orderType === "storage" ? "storage" : "product",
         source: "kontor",
         basis_kind: basisKind,
         kontor_idempotency_key: String(idempotency_key),

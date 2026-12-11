@@ -818,7 +818,7 @@ const swaggerDefinition = {
           entry_id: { type: "string", description: "Kontor's own transaction ID (a ULID)", example: "01J9ZK6Q8R3W5T2Y7M4N1B0C9D" },
           broker_id: { type: "integer", description: "Our own broker id, as returned by /broker/register — preferred over external_ref", example: 14 },
           external_ref: { type: "string", description: "Fallback if broker_id isn't available", example: "60123" },
-          orderType: { type: "string", description: "Sent directly by Kontor — already our internal order_type, no channel mapping needed", enum: ["my_store", "diamond_gemstone", "goldprice_fixing", "gold_purchase_sell_orders", "dealer_purchasing", "subscription"], example: "my_store" },
+          orderType: { type: "string", description: "Sent directly by Kontor — already our internal order_type, no channel mapping needed", enum: ["my_store", "diamond_gemstone", "goldprice_fixing", "gold_purchase_sell_orders", "dealer_purchasing", "subscription", "storage"], example: "my_store" },
           event: { type: "string", enum: ["paid", "confirmed", "cancelled", "refunded"], example: "paid" },
           occurred_at: { type: "string", format: "date-time", example: "2026-10-06T10:14:03Z" },
           order: {

@@ -1,6 +1,7 @@
 const { Op } = require("sequelize");
 const db = require("../../models");
 const { roundToTwoDecimalPlaces, generateImageUrl } = require("../../utils/Helper");
+const { COMPANY_BILLED_KONTOR_TYPES } = require("../../utils/kontorOrderTypes");
 
 const MAX_LEVEL = 5;
 
@@ -395,6 +396,7 @@ const GetBrokerNetworkById = async (req, res) => {
                   "goldflex",
                   "easygoldtoken",
                   "primeinvest",
+                  ...COMPANY_BILLED_KONTOR_TYPES,
                 ],
               },
             },
@@ -409,6 +411,7 @@ const GetBrokerNetworkById = async (req, res) => {
                   "goldflex",
                   "easygoldtoken",
                   "primeinvest",
+                  ...COMPANY_BILLED_KONTOR_TYPES,
                 ],
               },
               is_payment_done: true,

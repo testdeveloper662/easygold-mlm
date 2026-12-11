@@ -1,4 +1,5 @@
 const db = require("../../models");
+const { COMPANY_BILLED_KONTOR_TYPES } = require("../../utils/kontorOrderTypes");
 const { Op } = require("sequelize");
 const { getBrokerCommissionTotals, getAffiliateCommissionTotals } = require("../../utils/getBrokerCommissionTotals");
 
@@ -76,7 +77,7 @@ const GetExternalBalanceAndBankDetails = async (req, res) => {
     let unifiedBalance = 0;
     
     // Map product query to wallet key
-    const B2B_TYPES = ["my_store", "api", "landing_page", "gold_purchase", "gold_purchase_sell_orders", "goldprice_fixing", "dealer_purchasing", "dealer_purchasing_diamond"];
+    const B2B_TYPES = ["my_store", "api", "landing_page", "gold_purchase", "gold_purchase_sell_orders", "goldprice_fixing", "dealer_purchasing", "dealer_purchasing_diamond", ...COMPANY_BILLED_KONTOR_TYPES];
     const TYPE_MAPPING = {
         easygoldtoken: "EASYGOLD_TOKEN",
         primeinvest: "PRIMEINVEST",

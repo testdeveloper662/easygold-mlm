@@ -1,6 +1,7 @@
 const db = require("../../models");
 const { Op } = require("sequelize");
 const { parseNotes, getKontorStatus, resolveKontorOrderNumber } = require("../../utils/kontorReversalLabel");
+const { COMPANY_BILLED_KONTOR_TYPES } = require("../../utils/kontorOrderTypes");
 
 const isNumericOrderId = (value) => {
   return !isNaN(Number(value));
@@ -72,7 +73,8 @@ const GetBrokerDirectCommissionHistory = async (req, res) => {
                 "gold_purchase",
                 "goldprice_fixing",
                 "dealer_purchasing",
-                "dealer_purchasing_diamond"
+                "dealer_purchasing_diamond",
+                ...COMPANY_BILLED_KONTOR_TYPES
               ]
             }
           },
@@ -123,7 +125,8 @@ const GetBrokerDirectCommissionHistory = async (req, res) => {
                     "gold_purchase",
                     "goldprice_fixing",
                     "dealer_purchasing",
-                    "dealer_purchasing_diamond"
+                    "dealer_purchasing_diamond",
+                    ...COMPANY_BILLED_KONTOR_TYPES
                   ]
                 },
               }, // seller + method 1 (always show)

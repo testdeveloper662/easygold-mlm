@@ -38,6 +38,18 @@ const sendInvitationEmail = async (user, languageForApi) => {
   await SendEmailHelper(subject, htmlContent, user.user_email);
 };
 
+// root_partner arrives as a JSON boolean, but a "true"/"false" string is
+// accepted too. Anything else (incl. missing) means "not sent".
+const parseRootPartnerFlag = (value) => {
+  if (value === true || String(value).toLowerCase().trim() === "true") return true;
+  if (value === false || String(value).toLowerCase().trim() === "false") return false;
+  return undefined;
+};
+
+// A root partner has no sponsor: no parent, no upline, so on capture-order
+// the chain walk stops at them and they keep 100% of the base. The admin is
+// NOT a parent; ADMIN_REFERRAL_CODE is only stored as a marker in
+// referred_by_code so the admin root-partner overview can list them.
 const resolveParentByReferralCode = async (referralCode) => {
   if (!referralCode || referralCode === ADMIN_REFERRAL_CODE) {
     return { isAdminParent: true, parentBroker: null };
@@ -71,6 +83,7 @@ const RegisterKontorBroker = async (req, res) => {
       approved_at,
       package: kontorPackage,
       referralCode,
+      root_partner,
       own_referral_code,
       account_type,
       company = {},
@@ -98,6 +111,19 @@ const RegisterKontorBroker = async (req, res) => {
         "VALIDATION_ERROR",
         "Missing required fields: external_ref, status, company.legal_name (or company.legal_form: \"individual\" with contact.name), company.postcode, company.city, company.country, contact.name, contact.email"
       );
+    }
+
+    // Root partner (no sponsor, keeps 100%): either root_partner: true, or
+    // referralCode left out (the original contract, still accepted). A
+    // contradictory combination is rejected rather than guessed, so nobody
+    // ends up as a root partner (or under a sponsor) by accident.
+    const rootPartnerFlag = parseRootPartnerFlag(root_partner);
+    const hasSponsorCode = Boolean(referralCode) && referralCode !== ADMIN_REFERRAL_CODE;
+    if (rootPartnerFlag === true && hasSponsorCode) {
+      return kontorError(res, 400, "VALIDATION_ERROR", "root_partner: true cannot be combined with a referralCode. Send one or the other.");
+    }
+    if (rootPartnerFlag === false && !hasSponsorCode) {
+      return kontorError(res, 400, "VALIDATION_ERROR", "A sponsor's referralCode is required when root_partner is false.");
     }
 
     // Idempotency: a retried call with the same external_ref returns the
@@ -145,7 +171,9 @@ const RegisterKontorBroker = async (req, res) => {
       return kontorError(res, 400, "ALREADY_EXISTS", "This company name is already taken. Please choose a different company name.");
     }
 
-    const { isAdminParent, parentBroker, invalid } = await resolveParentByReferralCode(referralCode);
+    const { isAdminParent, parentBroker, invalid } = await resolveParentByReferralCode(
+      rootPartnerFlag === true ? null : referralCode
+    );
     if (invalid) {
       return kontorError(res, 400, "VALIDATION_ERROR", `No broker/affiliate found for referralCode: ${referralCode}`);
     }
@@ -275,6 +303,8 @@ const RegisterKontorBroker = async (req, res) => {
       // broker's/affiliate's own referred partners — resolveParentByReferralCode
       // looks up brokers/affiliates by this column, so nothing else will match.
       referral_code: newReferralCode,
+      // true = registered without a sponsor (no parent, keeps 100%).
+      root_partner: isAdminParent,
       created: true,
     });
   } catch (error) {

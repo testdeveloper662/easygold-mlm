@@ -204,12 +204,12 @@ module.exports = {
           description: "Broker/affiliate created (or already existed for this external_ref, created:false)",
           content: {
             "application/json": {
-              schema: { type: "object", properties: { success: { type: "boolean" }, account_type: { type: "string", enum: ["broker", "affiliate"] }, broker_id: { type: "integer", nullable: true }, affiliate_id: { type: "integer", nullable: true }, user_id: { type: "integer" }, referral_code: { type: "string", description: "This broker's/affiliate's own referral code — send this exact value as referralCode when registering partners it refers. Equal to own_referral_code when that was sent. Also returned on the created:false idempotent-retry paths." }, created: { type: "boolean" } } },
-              example: { success: true, account_type: "broker", broker_id: 174, user_id: 43531, referral_code: "K3F9D2", created: true },
+              schema: { type: "object", properties: { success: { type: "boolean" }, account_type: { type: "string", enum: ["broker", "affiliate"] }, broker_id: { type: "integer", nullable: true }, affiliate_id: { type: "integer", nullable: true }, user_id: { type: "integer" }, referral_code: { type: "string", description: "This broker's/affiliate's own referral code — send this exact value as referralCode when registering partners it refers. Equal to own_referral_code when that was sent. Also returned on the created:false idempotent-retry paths." }, root_partner: { type: "boolean", description: "Only on created:true. true = registered without a sponsor (no parent, keeps 100%)." }, created: { type: "boolean" } } },
+              example: { success: true, account_type: "broker", broker_id: 174, user_id: 43531, referral_code: "K3F9D2", root_partner: false, created: true },
             },
           },
         },
-        400: withKontorError("Missing required fields, invalid referralCode, or email/company already taken", "VALIDATION_ERROR", "Missing required fields: external_ref, status, company.legal_name (or company.legal_form: \"individual\" with contact.name), company.postcode, company.city, company.country, contact.name, contact.email"),
+        400: withKontorError("Missing required fields, invalid referralCode, root_partner: true together with a referralCode, root_partner: false without one, or email/company already taken", "VALIDATION_ERROR", "Missing required fields: external_ref, status, company.legal_name (or company.legal_form: \"individual\" with contact.name), company.postcode, company.city, company.country, contact.name, contact.email"),
         ...unauthorizedResponses,
         500: internalErrorResponse,
       },

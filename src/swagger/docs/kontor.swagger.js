@@ -72,7 +72,7 @@ const exampleTransaction = {
   product: { name: "Test Goldbarren 10 g", sku: "UMI-10G", class: "bullion", metal: "au", fine_weight_mg: 10000, quantity: 2 },
   amounts: { currency: "EUR", unit_net_cents: 124420, net_cents: 248840, vat_cents: 0, gross_cents: 248840, vat_rate_bp: 0, tax_case: "domestic_exempt_gold" },
   basis_net_amount: 2488.4,
-  basis_kind: "manual_share",
+  basis_kind: "commission",
   is_seller: true,
   commission_percent: 100,
   commission_amount: 2488.4,
@@ -267,11 +267,11 @@ module.exports = {
     post: {
       tags: ["Kontor Integration"],
       summary: "Book commission for a Kontor order line",
-      description: `Books broker-chain commission for one order line and event, trusting Kontor's released commission.basis_net_cents directly as the base rather than recalculating a margin — our percentage split on that base is binding, Kontor's own partner_commission_cents (and commission_rate_bp for subscriptions) is informational only. Amounts are in cents; orderType is sent directly by Kontor (no channel mapping on our side). Every pushed event is booked, including subscriptions (commission-eligible from day one — the parent partner always earns on them) — commission.informational:true describes partner_commission_cents specifically, it is not a skip signal. Storage (orderType storage) is one record per paid storage bill, never mixed into a product order; commission.basis_net_cents is already 50% of the net storage fee plus 100% of the net markup, distributed with the normal upline formula. Corrections/refunds aren't a separate call: they arrive as a new record with negative amounts and corrects_entry_id pointing at the original entry_id, and flow through this same endpoint — the reversal's own commission.basis_net_cents is what gets distributed (handles a partial reversal correctly, not a blanket negation). Deduped against idempotency_key — a retried/resent push returns the existing booking, never double-books. Known v1 limitation: the "view order" drill-down in the dashboard will 404 for Kontor-originated orders since no line-item/shipping detail is stored beyond what's in this payload; commission figures display correctly regardless.
+      description: `Books broker-chain commission for one order line and event, trusting Kontor's released commission.basis_net_cents directly as the base rather than recalculating a margin — our percentage split on that base is binding, Kontor's own partner_commission_cents (and commission_rate_bp for subscriptions) is informational only. Amounts are in cents; orderType is sent directly by Kontor (no channel mapping on our side). Every pushed event is booked, including subscriptions (commission-eligible from day one — the parent partner always earns on them) — commission.informational:true describes partner_commission_cents specifically, it is not a skip signal. Storage (orderType storage) is one record per line of a paid storage bill, never mixed into a product order: all lines of one bill share order.number (the bill number), each with its own entry_id and idempotency_key. The first bill has one yearly-fee record per metal (base 50% of that line's net) plus one markup record (base 100% of its net); a renewal bill has fee records only. The same orderType also carries the storage service fees (withdrawal, pickup, audit, viewing). Kontor computes every base; we distribute commission.basis_net_cents with the normal upline formula. For storage, product.sku, product.metal and product.fine_weight_mg are null and product.class is "plan"; all amounts are in EUR. Corrections/refunds aren't a separate call: they arrive as a new record with negative amounts and corrects_entry_id pointing at the original entry_id, and flow through this same endpoint — the reversal's own commission.basis_net_cents is what gets distributed (handles a partial reversal correctly, not a blanket negation). Deduped against idempotency_key — a retried/resent push returns the existing booking, never double-books. Known v1 limitation: the "view order" drill-down in the dashboard will 404 for Kontor-originated orders since no line-item/shipping detail is stored beyond what's in this payload; commission figures display correctly regardless.
 
 QK-16 rounding: every level above the seller is floored to the cent; the seller's row is the base minus the sum of those rows, so the booked total always reconciles to the base exactly (never pays out a stray extra cent).
 
-QK-14/QK-18: commission.basis_kind defaults to "manual_share" (normal entry). Send "structure_share" when a contract-partner dealer collected the money himself and already keeps his own margin — the seller is always booked at 0%, only existing upper levels (20/15/10/5) are billed, and a missing level's share is simply not billed to anyone (not rolled up to the seller, unlike manual_share). ${kontorSecurityNote}`,
+QK-14/QK-18: commission.basis_kind is "commission" for a regular record (orders, subscriptions, storage) and is the default when omitted. "manual_share" is reserved for an amount an admin typed by hand on Kontor's side; it is split the same way as "commission" and reported separately in the daily reconciliation. Send "structure_share" when a contract-partner dealer collected the money himself and already keeps his own margin — the seller is always booked at 0%, only existing upper levels (20/15/10/5) are billed, and a missing level's share is simply not billed to anyone (not rolled up to the seller, unlike commission and manual_share). ${kontorSecurityNote}`,
       parameters: [...kontorSignatureHeaders, idempotencyKeyHeader],
       requestBody: {
         required: true,
@@ -288,7 +288,7 @@ QK-14/QK-18: commission.basis_kind defaults to "manual_share" (normal entry). Se
                 success: true,
                 reference: "MLM-TX-000594",
                 distribution: [
-                  { level: 1, broker_id: 174, affiliate_id: null, user_id: 43531, commission_percent: 100, commission_amount: 2488.4, is_seller: true, basis_kind: "manual_share" },
+                  { level: 1, broker_id: 174, affiliate_id: null, user_id: 43531, commission_percent: 100, commission_amount: 2488.4, is_seller: true, basis_kind: "commission" },
                 ],
               },
             },
@@ -395,7 +395,7 @@ QK-14/QK-18: commission.basis_kind defaults to "manual_share" (normal entry). Se
     get: {
       tags: ["Kontor Integration"],
       summary: "Our daily commission totals, all brokers",
-      description: `Bulk, all-brokers daily totals (order count, commission amount) for Kontor-side comparison. Scoped to Kontor-sourced commission rows only, grouped by occurred_at (UTC calendar day) rather than when we processed the row. QK-14: manual_share_count/manual_share_cents and structure_share_count/structure_share_cents break the totals down by basis_kind, both per broker and in the grand total — manual_share_cents/structure_share_cents are integer cents, matching Kontor's own basis_net_cents convention. ${kontorSecurityNote}`,
+      description: `Bulk, all-brokers daily totals (order count, commission amount) for Kontor-side comparison. Scoped to Kontor-sourced commission rows only, grouped by occurred_at (UTC calendar day) rather than when we processed the row. QK-14: commission_count/commission_cents, manual_share_count/manual_share_cents and structure_share_count/structure_share_cents break the totals down by basis_kind, both per broker and in the grand total. commission covers regular records (orders, subscriptions, storage); manual_share covers only amounts an admin typed by hand. The *_cents fields are integer cents, matching Kontor's own basis_net_cents convention. ${kontorSecurityNote}`,
       parameters: [
         { name: "date", in: "query", schema: { type: "string", format: "date" }, description: "UTC calendar day. Defaults to today.", example: "2026-10-20" },
         ...kontorSignatureHeaders,
@@ -412,12 +412,14 @@ QK-14/QK-18: commission.basis_kind defaults to "manual_share" (normal entry). Se
                   brokers: [{
                     broker_id: 174, external_ref: "70001", mlm_customer_number: "M-10174",
                     order_count: 3, total_order_amount: 2488.4, total_commission_amount: 2488.4,
-                    manual_share_count: 2, manual_share_cents: 223840,
+                    commission_count: 2, commission_cents: 223840,
+                    manual_share_count: 0, manual_share_cents: 0,
                     structure_share_count: 1, structure_share_cents: 25000,
                   }],
                   totals: {
                     order_count: 3, total_order_amount: 2488.4, total_commission_amount: 2488.4,
-                    manual_share_count: 2, manual_share_cents: 223840,
+                    commission_count: 2, commission_cents: 223840,
+                    manual_share_count: 0, manual_share_cents: 0,
                     structure_share_count: 1, structure_share_cents: 25000,
                   },
                 },

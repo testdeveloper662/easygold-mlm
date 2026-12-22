@@ -130,7 +130,10 @@ const BrokerCommissionHistory = sequelize.define(
       type: Sequelize.STRING(20),
       allowNull: false,
       defaultValue: "manual_share",
-      comment: "'manual_share' (normal commission entry) or 'structure_share' (QK-18: contract-partner dealer collected the money himself).",
+      // Kontor rows always set this explicitly (captureOrder.js defaults a
+      // missing value to "commission"); the column default only applies to
+      // in-house rows, which never take part in Kontor reconciliation.
+      comment: "Kontor rows: 'commission' (regular record), 'manual_share' (amount an admin typed by hand) or 'structure_share' (QK-18: contract-partner dealer collected the money himself).",
     },
   },
   {

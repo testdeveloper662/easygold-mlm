@@ -13,8 +13,11 @@ const getOurDailyTotals = async (targetDate) => {
   const endOfDay = new Date(targetDate);
   endOfDay.setUTCHours(23, 59, 59, 999);
 
-  // Grouped by basis_kind too (QK-14), so manual_share and structure_share
-  // can be reported as their own counts/totals instead of one blended number.
+  // Grouped by basis_kind too (QK-14), so commission, manual_share and
+  // structure_share can be reported as their own counts/totals instead of
+  // one blended number. manual_share only ever holds amounts an admin typed
+  // by hand on Kontor's side; regular records (orders, subscriptions,
+  // storage) are "commission".
   const rows = await db.BrokerCommissionHistory.findAll({
     where: {
       // occurred_at (when the event happened on Kontor's side) rather than
@@ -57,6 +60,8 @@ const getOurDailyTotals = async (targetDate) => {
         order_count: 0,
         total_order_amount: 0,
         total_commission_amount: 0,
+        commission_count: 0,
+        commission_cents: 0,
         manual_share_count: 0,
         manual_share_cents: 0,
         structure_share_count: 0,
@@ -77,9 +82,12 @@ const getOurDailyTotals = async (targetDate) => {
     if (r.basis_kind === "structure_share") {
       entry.structure_share_count += rowCount;
       entry.structure_share_cents += commissionCents;
-    } else {
+    } else if (r.basis_kind === "manual_share") {
       entry.manual_share_count += rowCount;
       entry.manual_share_cents += commissionCents;
+    } else {
+      entry.commission_count += rowCount;
+      entry.commission_cents += commissionCents;
     }
   });
 
@@ -94,6 +102,8 @@ const getOurDailyTotals = async (targetDate) => {
       acc.order_count += b.order_count;
       acc.total_order_amount += b.total_order_amount;
       acc.total_commission_amount += b.total_commission_amount;
+      acc.commission_count += b.commission_count;
+      acc.commission_cents += b.commission_cents;
       acc.manual_share_count += b.manual_share_count;
       acc.manual_share_cents += b.manual_share_cents;
       acc.structure_share_count += b.structure_share_count;
@@ -104,6 +114,8 @@ const getOurDailyTotals = async (targetDate) => {
       order_count: 0,
       total_order_amount: 0,
       total_commission_amount: 0,
+      commission_count: 0,
+      commission_cents: 0,
       manual_share_count: 0,
       manual_share_cents: 0,
       structure_share_count: 0,

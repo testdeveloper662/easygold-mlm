@@ -14,10 +14,16 @@ const { findKontorBroker } = require("../../utils/kontorBrokerUpdateHelper");
 // admin Commission Setup page. "landing_page" uses the same "Landing page"
 // row as the in-house landing page flow.
 //
-// "storage": one record per paid storage bill. Kontor computes and bills the
-// fee and the broker markup itself; basis_net_cents already arrives as 50% of
-// the net storage fee plus 100% of the net markup, so nothing storage-specific
-// is calculated here. Credits come through capture-order/reverse as usual.
+// "storage": one record per line of a paid storage bill, all lines of one bill
+// sharing order.number (the bill number), each with its own entry_id and
+// idempotency_key. First bill: one yearly-fee record per metal (base 50% of
+// that line's net) plus one markup record (base 100% of its net); renewal
+// bill: fee records only. The same orderType also carries the four storage
+// service fees (withdrawal, pickup, audit, viewing). Kontor computes every
+// base itself, so nothing storage-specific is calculated here. sku, metal and
+// fine_weight_mg arrive as null, product.class as "plan". Credits come as
+// usual: a partial one through this endpoint (corrects_entry_id, negative
+// figures), a full cancellation through capture-order/reverse.
 const ORDER_TYPE_TO_SERVICE_TYPE = {
   landing_page: "Landing page",
   my_store: "My Store",
@@ -35,10 +41,19 @@ const centsToAmount = (cents) => (cents === undefined || cents === null ? null :
 // QK-18: a contract-partner dealer collected the money himself. He keeps no
 // sales commission (he already holds his margin) — only the levels above
 // him get paid, at their normal percentage. A missing level's share is
-// never billed to anyone, including the seller (unlike manual_share, where
-// a missing level's percentage rolls up to the seller).
+// never billed to anyone, including the seller (unlike commission and
+// manual_share, where a missing level's percentage rolls up to the seller).
 const STRUCTURE_SHARE_PERCENTAGES = [0, 20, 15, 10, 5];
-const VALID_BASIS_KINDS = new Set(["manual_share", "structure_share"]);
+
+// basis_kind, as Kontor defines it:
+//   "commission"      - a regular record (orders, subscriptions, storage).
+//                       The default when basis_kind is missing.
+//   "manual_share"    - an amount an admin typed by hand on Kontor's side.
+//   "structure_share" - QK-18 contract-partner record (see above).
+// commission and manual_share are split the same way; they're kept apart
+// only so the daily reconciliation can report them separately.
+const DEFAULT_BASIS_KIND = "commission";
+const VALID_BASIS_KINDS = new Set(["commission", "manual_share", "structure_share"]);
 
 const CaptureKontorOrder = async (req, res) => {
   try {
@@ -77,11 +92,11 @@ const CaptureKontorOrder = async (req, res) => {
       return kontorError(res, 400, "VALIDATION_ERROR", "commission.basis_net_cents must be a number");
     }
 
-    // QK-14/QK-18: defaults to a normal commission entry; "structure_share"
+    // QK-14/QK-18: defaults to a regular "commission" record; "structure_share"
     // is the QK-18 contract-partner record (see STRUCTURE_SHARE_PERCENTAGES).
-    const basisKind = rawBasisKind || "manual_share";
+    const basisKind = rawBasisKind || DEFAULT_BASIS_KIND;
     if (!VALID_BASIS_KINDS.has(basisKind)) {
-      return kontorError(res, 400, "VALIDATION_ERROR", "commission.basis_kind must be 'manual_share' or 'structure_share'");
+      return kontorError(res, 400, "VALIDATION_ERROR", "commission.basis_kind must be 'commission', 'manual_share' or 'structure_share'");
     }
     const isStructureShare = basisKind === "structure_share";
 

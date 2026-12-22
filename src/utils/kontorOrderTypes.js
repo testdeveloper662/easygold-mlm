@@ -1,6 +1,7 @@
 // Kontor order types where Kontor itself bills and collects the money:
-// package subscriptions and paid storage bills (storage = one record per paid
-// storage bill, base already 50% of the net fee + 100% of the net markup).
+// package subscriptions and paid storage bills (storage = one record per line
+// of a paid storage bill or storage service fee, base already computed by
+// Kontor: 50% of a fee line's net, 100% of a markup line's net).
 //
 // The selling broker never holds any of that money, so every level of the
 // booking, the seller included, is paid out by the company. That means these

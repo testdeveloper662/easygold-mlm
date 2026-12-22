@@ -43,8 +43,14 @@ const fetchMetaByUserId = async (userIds) => {
 // dealer can be billed the exact amount at checkout without ever seeing
 // the chain itself. Computed by getUplineLevelsAndRate and passed in by the
 // caller so this formatter can stay synchronous.
-const formatPartner = (broker, user, meta = {}, uplineInfo = null) => ({
-  broker_id: broker.id,
+//
+// accountType: "broker" or "affiliate". An affiliate comes back with
+// affiliate_id set and broker_id null (and the other way round), so the two
+// independent id counters are never confused.
+const formatPartner = (broker, user, meta = {}, uplineInfo = null, accountType = "broker") => ({
+  account_type: accountType,
+  broker_id: accountType === "broker" ? broker.id : null,
+  affiliate_id: accountType === "affiliate" ? broker.id : null,
   external_ref: broker.external_ref,
   mlm_customer_number: broker.mlm_customer_number,
   status: broker.kontor_status,

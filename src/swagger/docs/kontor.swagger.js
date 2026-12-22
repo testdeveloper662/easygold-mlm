@@ -36,7 +36,9 @@ const internalErrorResponse = withKontorError("Internal server error", "INTERNAL
 // pass against staging on 2026-10-20 (broker_id 174 / external_ref 70001,
 // "Chris Test GmbH 70001") — not invented placeholder data.
 const examplePartner = {
+  account_type: "broker",
   broker_id: 174,
+  affiliate_id: null,
   external_ref: "70001",
   mlm_customer_number: "M-10174",
   status: "activated",
@@ -129,11 +131,12 @@ module.exports = {
   "/api/v1/kontor/partners": {
     get: {
       tags: ["Kontor Integration"],
-      summary: "List Kontor-sourced brokers (cursor-paginated)",
-      description: `Lists every broker created via this namespace, newest-id-last. Each partner's commission block (QK-INV-2) gives the combined rate of the broker levels above it (0/20/35/45/50%), so a contract-partner dealer can be billed the exact amount at checkout without seeing the chain. ${kontorSecurityNote}`,
+      summary: "List Kontor-sourced brokers or affiliates (cursor-paginated)",
+      description: `Lists every broker (default) or, with account_type=affiliate, every affiliate created via this namespace, newest-id-last. Each entry carries account_type, plus broker_id or affiliate_id (the other one is null). Each partner's commission block (QK-INV-2) gives the combined rate of the levels above it (0/20/35/45/50%), counted exactly like capture-order walks the chain (brokers and affiliates alike), so a contract-partner dealer can be billed the exact amount at checkout without seeing the chain. ${kontorSecurityNote}`,
       parameters: [
         { name: "cursor", in: "query", schema: { type: "string" }, description: "Opaque cursor from a previous page's next_cursor" },
         { name: "limit", in: "query", schema: { type: "integer", default: 50 }, description: "Max 200" },
+        { name: "account_type", in: "query", schema: { type: "string", enum: ["broker", "affiliate"], default: "broker" }, description: "Which partners to list. Brokers and affiliates have separate id counters, so each is listed and cursor-paginated on its own. Defaults to broker." },
         ...kontorSignatureHeaders,
       ],
       responses: {
@@ -162,15 +165,16 @@ module.exports = {
   "/api/v1/kontor/partners/{external_ref}": {
     get: {
       tags: ["Kontor Integration"],
-      summary: "Get one broker by broker_id or external_ref",
-      description: `Accepts our own broker_id or Kontor's external_ref in the same path segment (external_ref can itself be numeric-looking, e.g. "70001" — both are tried). The commission block (QK-INV-2) gives the combined rate of the broker levels above this one (0/20/35/45/50%), for billing a contract-partner dealer the exact amount at checkout. ${kontorSecurityNote}`,
+      summary: "Get one broker or affiliate by id or external_ref",
+      description: `Accepts our own id or Kontor's external_ref in the same path segment (external_ref can itself be numeric-looking, e.g. "70001" — both are tried). A numeric value is read as a broker_id unless account_type=affiliate is sent, then as an affiliate_id. Without account_type, an external_ref that isn't a broker's is also looked up among affiliates. The response carries account_type, plus broker_id or affiliate_id. The commission block (QK-INV-2) gives the combined rate of the levels above this one (0/20/35/45/50%), counted exactly like capture-order walks the chain (brokers and affiliates alike), for billing a contract-partner dealer the exact amount at checkout. ${kontorSecurityNote}`,
       parameters: [
-        { name: "external_ref", in: "path", required: true, schema: { type: "string" }, description: "broker_id or external_ref", example: "174" },
+        { name: "external_ref", in: "path", required: true, schema: { type: "string" }, description: "broker_id, affiliate_id (with account_type=affiliate) or external_ref", example: "174" },
+        { name: "account_type", in: "query", schema: { type: "string", enum: ["broker", "affiliate"] }, description: "Optional. affiliate: the path value is an affiliate_id or an affiliate external_ref. broker: broker_id or broker external_ref only. Omitted: broker_id / broker external_ref, then affiliate external_ref (external_ref is unique across both)." },
         ...kontorSignatureHeaders,
       ],
       responses: {
         200: {
-          description: "The broker's partner record",
+          description: "The broker's or affiliate's partner record",
           content: {
             "application/json": {
               schema: { allOf: [
@@ -181,7 +185,7 @@ module.exports = {
             },
           },
         },
-        404: withKontorError("No Kontor-sourced broker found for this broker_id/external_ref", "NOT_FOUND", "No Kontor-sourced broker found for this broker_id/external_ref"),
+        404: withKontorError("No Kontor-sourced broker/affiliate found for this id/external_ref", "NOT_FOUND", "No Kontor-sourced broker/affiliate found for this id/external_ref"),
         ...unauthorizedResponses,
         500: internalErrorResponse,
       },
@@ -209,7 +213,7 @@ module.exports = {
             },
           },
         },
-        400: withKontorError("Missing required fields, invalid referralCode, root_partner: true together with a referralCode, root_partner: false without one, or email/company already taken", "VALIDATION_ERROR", "Missing required fields: external_ref, status, company.legal_name (or company.legal_form: \"individual\" with contact.name), company.postcode, company.city, company.country, contact.name, contact.email"),
+        400: withKontorError("Missing required fields, invalid referralCode, root_partner: true together with a referralCode, root_partner: false without one, email already taken, broker company name already taken, or external_ref already used by the other account type", "VALIDATION_ERROR", "Missing required fields: external_ref, status, company.legal_name (or company.legal_form: \"individual\" with contact.name), company.postcode, company.city, company.country, contact.name, contact.email"),
         ...unauthorizedResponses,
         500: internalErrorResponse,
       },
@@ -395,7 +399,7 @@ QK-14/QK-18: commission.basis_kind is "commission" for a regular record (orders,
     get: {
       tags: ["Kontor Integration"],
       summary: "Our daily commission totals, all brokers",
-      description: `Bulk, all-brokers daily totals (order count, commission amount) for Kontor-side comparison. Scoped to Kontor-sourced commission rows only, grouped by occurred_at (UTC calendar day) rather than when we processed the row. QK-14: commission_count/commission_cents, manual_share_count/manual_share_cents and structure_share_count/structure_share_cents break the totals down by basis_kind, both per broker and in the grand total. commission covers regular records (orders, subscriptions, storage); manual_share covers only amounts an admin typed by hand. The *_cents fields are integer cents, matching Kontor's own basis_net_cents convention. ${kontorSecurityNote}`,
+      description: `Bulk, all-brokers daily totals (order count, commission amount) for Kontor-side comparison. Scoped to Kontor-sourced commission rows only, grouped by occurred_at (UTC calendar day) rather than when we processed the row. Each entry carries account_type ("broker" or "affiliate"), broker_id, affiliate_id and user_id: an affiliate's rows are identified by affiliate_id (broker_id null), never merged into one anonymous entry. QK-14: commission_count/commission_cents, manual_share_count/manual_share_cents and structure_share_count/structure_share_cents break the totals down by basis_kind, both per broker and in the grand total. commission covers regular records (orders, subscriptions, storage); manual_share covers only amounts an admin typed by hand. The *_cents fields are integer cents, matching Kontor's own basis_net_cents convention. ${kontorSecurityNote}`,
       parameters: [
         { name: "date", in: "query", schema: { type: "string", format: "date" }, description: "UTC calendar day. Defaults to today.", example: "2026-10-20" },
         ...kontorSignatureHeaders,
@@ -410,7 +414,7 @@ QK-14/QK-18: commission.basis_kind is "commission" for a regular record (orders,
                 data: {
                   date: "2026-10-20",
                   brokers: [{
-                    broker_id: 174, external_ref: "70001", mlm_customer_number: "M-10174",
+                    account_type: "broker", broker_id: 174, affiliate_id: null, user_id: 43531, external_ref: "70001", mlm_customer_number: "M-10174",
                     order_count: 3, total_order_amount: 2488.4, total_commission_amount: 2488.4,
                     commission_count: 2, commission_cents: 223840,
                     manual_share_count: 0, manual_share_cents: 0,
@@ -435,7 +439,7 @@ QK-14/QK-18: commission.basis_kind is "commission" for a regular record (orders,
     post: {
       tags: ["Kontor Integration"],
       summary: "Submit Kontor's own daily totals for comparison",
-      description: `Kontor pushes their own computed daily totals per broker (keyed by broker_id or external_ref); we compare them against ours and return a match/mismatch diff. Nothing is persisted — this is a live comparison, not a stored audit log. ${kontorSecurityNote}`,
+      description: `Kontor pushes their own computed daily totals per broker or affiliate (keyed by broker_id, affiliate_id or external_ref; affiliate_id is only matched against affiliates); we compare them against ours and return a match/mismatch diff. Nothing is persisted — this is a live comparison, not a stored audit log. ${kontorSecurityNote}`,
       parameters: kontorSignatureHeaders,
       requestBody: {
         required: true,

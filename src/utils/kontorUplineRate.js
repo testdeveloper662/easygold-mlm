@@ -7,10 +7,16 @@ const db = require("../models");
 const DEFAULT_PERCENTAGES = [50, 20, 15, 10, 5];
 const MAX_LEVELS_ABOVE = DEFAULT_PERCENTAGES.length - 1; // 4
 
-// How many broker levels exist above this user, and the combined commission
+// How many levels exist above this user, and the combined commission
 // percentage they represent (0 / 20 / 35 / 45 / 50%) — what a contract
 // partner (QK-18) needs to bill the customer correctly at checkout, without
-// ever seeing the chain itself.
+// ever seeing the chain itself. Works the same for a broker or an affiliate
+// (both are keyed by user_id).
+//
+// Counted exactly like captureOrder.js walks the chain: every UserReferrals
+// parent is a paid level, whether that parent is a broker or an affiliate.
+// (This used to stop at the first non-broker parent, so an affiliate in the
+// upline made the quote lower than what capture-order actually books.)
 const getUplineLevelsAndRate = async (userId) => {
   let currentUserId = userId;
   let levelsAbove = 0;
@@ -19,9 +25,6 @@ const getUplineLevelsAndRate = async (userId) => {
     const ref = await db.UserReferrals.findOne({ where: { user_id: currentUserId } });
     const parentUserId = ref?.parent_user_id || null;
     if (!parentUserId) break;
-
-    const parentBroker = await db.Brokers.findOne({ where: { user_id: parentUserId } });
-    if (!parentBroker) break;
 
     levelsAbove += 1;
     currentUserId = parentUserId;

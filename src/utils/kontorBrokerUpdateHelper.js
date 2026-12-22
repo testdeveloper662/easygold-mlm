@@ -1,5 +1,6 @@
 const db = require("../models");
 const { encryptJson } = require("./encryptionHelper");
+const { buildUniqueStoreKey } = require("./kontorStoreKey");
 
 // Confirmed by Christian: "activated" is the live example value. Mapped
 // loosely by intent rather than an exact enum match, since the exact set of
@@ -63,7 +64,16 @@ const applyKontorBrokerUpdate = async (broker, body) => {
   const userUpdates = {};
   if (contactName) userUpdates.display_name = contactName;
   if (email) userUpdates.user_email = email;
-  if (effectiveLegalName) userUpdates.mystorekey = String(effectiveLegalName).replace(/ /g, "_");
+  if (effectiveLegalName) {
+    // Never hand out a store key another user already has (two people can
+    // share a name), and keep the current key when the name didn't change,
+    // so resending the same name never moves the landing-page URL.
+    const currentUser = await db.Users.findOne({ where: { ID: broker.user_id }, attributes: ["ID", "mystorekey"] });
+    userUpdates.mystorekey = await buildUniqueStoreKey(effectiveLegalName, {
+      excludeUserId: broker.user_id,
+      currentKey: currentUser?.mystorekey || null,
+    });
+  }
   if (Object.keys(userUpdates).length > 0) {
     await db.Users.update(userUpdates, { where: { ID: broker.user_id } });
   }

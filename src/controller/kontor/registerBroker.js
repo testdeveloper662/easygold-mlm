@@ -7,6 +7,7 @@ const { mapStatusToUserStatus } = require("../../utils/kontorBrokerUpdateHelper"
 const { encryptJson } = require("../../utils/encryptionHelper");
 const { kontorError } = require("../../utils/kontorErrorCodes");
 const { getRenderedEmail } = require("../../utils/emailTemplateHelper");
+const { toStoreKey, buildUniqueStoreKey } = require("../../utils/kontorStoreKey");
 
 const ADMIN_REFERRAL_CODE = process.env.ADMIN_REFERRAL_CODE;
 const JWT_ACCESS_TOKEN = process.env.JWT_ACCESS_TOKEN;
@@ -142,6 +143,25 @@ const RegisterKontorBroker = async (req, res) => {
       });
     }
 
+    // external_ref is unique within brokers and within affiliates (DB
+    // indexes), and has to be unique across both too, so Kontor can use it
+    // alone on every call (findKontorBroker checks both tables).
+    const OtherModel = isAffiliate ? db.Brokers : db.Affiliates;
+    if (OtherModel) {
+      const otherWithRef = await OtherModel.findOne({
+        where: { source: "kontor", external_ref: String(external_ref) },
+      });
+      if (otherWithRef) {
+        const otherType = isAffiliate ? "broker" : "affiliate";
+        return kontorError(
+          res,
+          400,
+          "ALREADY_EXISTS",
+          `external_ref ${external_ref} is already used by ${isAffiliate ? "a broker" : "an affiliate"} (${otherType}_id ${otherWithRef.id}). external_ref must be unique across brokers and affiliates.`
+        );
+      }
+    }
+
     const existingUserByEmail = await db.Users.findOne({ where: { user_email: email } });
     if (existingUserByEmail) {
       // If that user is already a Kontor-sourced broker/affiliate, hand back
@@ -165,10 +185,19 @@ const RegisterKontorBroker = async (req, res) => {
       return kontorError(res, 400, "ALREADY_EXISTS", "A user with this email already exists. Please use a different email address.");
     }
 
-    const mystorekey = String(effectiveLegalName).replace(/ /g, "_");
-    const existingUserByMyStore = await db.Users.findOne({ where: { mystorekey } });
-    if (existingUserByMyStore) {
-      return kontorError(res, 400, "ALREADY_EXISTS", "This company name is already taken. Please choose a different company name.");
+    // Affiliates are mostly private persons, and two of them can share a
+    // name: e-mail and external_ref are their unique values, so a taken name
+    // just gets the next free store key (Name_2, ...). Brokers keep the
+    // "company name already taken" check.
+    let mystorekey;
+    if (isAffiliate) {
+      mystorekey = await buildUniqueStoreKey(effectiveLegalName);
+    } else {
+      mystorekey = toStoreKey(effectiveLegalName);
+      const existingUserByMyStore = await db.Users.findOne({ where: { mystorekey } });
+      if (existingUserByMyStore) {
+        return kontorError(res, 400, "ALREADY_EXISTS", "This company name is already taken. Please choose a different company name.");
+      }
     }
 
     const { isAdminParent, parentBroker, invalid } = await resolveParentByReferralCode(
@@ -192,6 +221,7 @@ const RegisterKontorBroker = async (req, res) => {
     const registrationResult = await createStoreUser({
       u_display_name: contactName,
       u_company: effectiveLegalName,
+      mystorekey,
       u_contact_person: contactName,
       u_street: street,
       u_location: city,

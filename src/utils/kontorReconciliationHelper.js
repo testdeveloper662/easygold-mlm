@@ -27,14 +27,18 @@ const getOurDailyTotals = async (targetDate) => {
       is_deleted: false,
       source: "kontor",
     },
+    // user_id too: an affiliate's rows carry broker_id null (captureOrder.js
+    // books affiliate levels against the user only), so without it every
+    // affiliate would collapse into one anonymous entry.
     attributes: [
       "broker_id",
+      "user_id",
       "basis_kind",
       [db.sequelize.fn("COUNT", db.sequelize.col("broker_commission_histories.id")), "row_count"],
       [db.sequelize.fn("SUM", db.sequelize.col("order_amount")), "total_order_amount"],
       [db.sequelize.fn("SUM", db.sequelize.col("commission_amount")), "total_commission_amount"],
     ],
-    group: ["broker_id", "basis_kind"],
+    group: ["broker_id", "user_id", "basis_kind"],
     raw: true,
   });
 
@@ -48,15 +52,35 @@ const getOurDailyTotals = async (targetDate) => {
   const brokerMap = {};
   brokers.forEach((b) => { brokerMap[b.id] = b; });
 
+  // Rows without broker_id belong to an affiliate: resolve it by user_id.
+  // A Kontor-sourced affiliate record wins if a user somehow has several.
+  const affiliateUserIds = [...new Set(rows.filter((r) => !r.broker_id && r.user_id).map((r) => r.user_id))];
+  const affiliates = affiliateUserIds.length && db.Affiliates
+    ? await db.Affiliates.findAll({
+        where: { user_id: { [Op.in]: affiliateUserIds } },
+        attributes: ["id", "user_id", "source", "external_ref", "mlm_customer_number"],
+      })
+    : [];
+  const affiliateByUserId = {};
+  affiliates.forEach((a) => {
+    const current = affiliateByUserId[a.user_id];
+    if (!current || (current.source !== "kontor" && a.source === "kontor")) affiliateByUserId[a.user_id] = a;
+  });
+
   const byBroker = {};
   rows.forEach((r) => {
-    const key = r.broker_id;
+    const key = r.broker_id ? `broker:${r.broker_id}` : `user:${r.user_id}`;
     if (!byBroker[key]) {
-      const broker = brokerMap[key];
+      const broker = r.broker_id ? brokerMap[r.broker_id] : null;
+      const affiliate = r.broker_id ? null : affiliateByUserId[r.user_id];
+      const record = broker || affiliate;
       byBroker[key] = {
-        broker_id: key,
-        external_ref: broker?.external_ref || null,
-        mlm_customer_number: broker?.mlm_customer_number || null,
+        account_type: r.broker_id ? "broker" : affiliate ? "affiliate" : null,
+        broker_id: r.broker_id || null,
+        affiliate_id: affiliate?.id || null,
+        user_id: r.user_id || null,
+        external_ref: record?.external_ref || null,
+        mlm_customer_number: record?.mlm_customer_number || null,
         order_count: 0,
         total_order_amount: 0,
         total_commission_amount: 0,

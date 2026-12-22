@@ -272,9 +272,13 @@ const createStoreUser = async (payload) => {
     veriff_session_id,
     files,
     role_id,
+    mystorekey: presetMystorekey,
   } = payload;
 
-  const mystorekey = String(u_company || "").replace(/ /g, "_");
+  // A caller that already picked a free key (Kontor affiliates sharing a
+  // name, see kontorStoreKey.js) passes it in; everyone else keeps the
+  // original "key = company name" behaviour.
+  const mystorekey = presetMystorekey || String(u_company || "").replace(/ /g, "_");
 
   const existingByStoreKey = await db.Users.findOne({ where: { mystorekey } });
   if (existingByStoreKey) {

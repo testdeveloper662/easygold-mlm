@@ -145,6 +145,13 @@ const ReverseKontorOrder = async (req, res) => {
         { total_commission_amount: sellerReversal.commission_amount },
         { where: { id: sellerReversal.broker_id } }
       );
+    } else if (sellerReversal?.user_id && db.Affiliates) {
+      // A Kontor seller row without broker_id is an affiliate's own booking
+      // (see captureOrder.js), so the reversal comes off the affiliate's total.
+      await db.Affiliates.increment(
+        { total_commission_amount: sellerReversal.commission_amount },
+        { where: { user_id: sellerReversal.user_id, source: "kontor" } }
+      );
     }
 
     // Re-fetch rather than trust bulkCreate's returned instances — see

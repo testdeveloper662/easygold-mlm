@@ -1,20 +1,25 @@
 const db = require("../../models");
 const { kontorError } = require("../../utils/kontorErrorCodes");
 const { splitCommissionByPercent } = require("../../utils/kontorCommissionRounding");
+const { findKontorBroker } = require("../../utils/kontorBrokerUpdateHelper");
 
 // orderType is now sent directly by Kontor (confirmed) — it already IS our
 // internal order_type string, no channel-name translation needed. This just
 // maps each one to the commission-percentage table's service_type label;
-// anything not listed here (and any listed type, e.g. "subscription" or
-// "storage", until an admin configures a dedicated row) falls back to the
-// default [50,20,15,10,5] split, same as every other order type with no
-// DB-configured percentages.
+// anything not listed here (and any listed type with no saved row for its
+// service_type) falls back to the default [50,20,15,10,5] split, same as
+// every other order type with no DB-configured percentages.
+//
+// "subscription" has its own seeded row (migration 042), editable on the
+// admin Commission Setup page. "landing_page" uses the same "Landing page"
+// row as the in-house landing page flow.
 //
 // "storage": one record per paid storage bill. Kontor computes and bills the
 // fee and the broker markup itself; basis_net_cents already arrives as 50% of
 // the net storage fee plus 100% of the net markup, so nothing storage-specific
 // is calculated here. Credits come through capture-order/reverse as usual.
 const ORDER_TYPE_TO_SERVICE_TYPE = {
+  landing_page: "Landing page",
   my_store: "My Store",
   diamond_gemstone: "Diamond & Gemstone",
   goldprice_fixing: "Gold Price Fixation",
@@ -40,6 +45,7 @@ const CaptureKontorOrder = async (req, res) => {
     const {
       entry_id,
       broker_id,
+      affiliate_id,
       external_ref,
       orderType,
       event,
@@ -57,12 +63,12 @@ const CaptureKontorOrder = async (req, res) => {
 
     const { basis_net_cents, basis_kind: rawBasisKind } = commission;
 
-    if (!idempotency_key || !orderType || (!broker_id && !external_ref) || basis_net_cents === undefined || basis_net_cents === null) {
+    if (!idempotency_key || !orderType || (!broker_id && !affiliate_id && !external_ref) || basis_net_cents === undefined || basis_net_cents === null) {
       return kontorError(
         res,
         400,
         "VALIDATION_ERROR",
-        "Missing required fields: idempotency_key, orderType, broker_id (or external_ref), commission.basis_net_cents"
+        "Missing required fields: idempotency_key, orderType, broker_id (or affiliate_id / external_ref), commission.basis_net_cents"
       );
     }
 
@@ -93,30 +99,42 @@ const CaptureKontorOrder = async (req, res) => {
       });
     }
 
-    // broker_id is Kontor's primary way of referencing a broker going
-    // forward (it's what we return from /broker/register) — external_ref
-    // is a fallback. Scoped to source='kontor' as a safety net so a typo'd
-    // id can't accidentally book commission against an unrelated broker.
-    let broker = null;
-    if (broker_id) {
-      broker = await db.Brokers.findOne({ where: { id: broker_id, source: "kontor" } });
+    // broker_id / affiliate_id are what we return from /broker/register and
+    // Kontor's primary way of referencing a record going forward; external_ref
+    // is a fallback. broker_id and affiliate_id are separate counters, so each
+    // is only ever looked up in its own table. Scoped to source='kontor' as a
+    // safety net so a typo'd id can't book commission against an unrelated record.
+    const seller = await findKontorBroker({ broker_id, affiliate_id, external_ref });
+    if (!seller) {
+      return kontorError(res, 404, "NOT_FOUND", "No Kontor-sourced broker/affiliate found for this broker_id/affiliate_id/external_ref");
     }
-    if (!broker && external_ref) {
-      broker = await db.Brokers.findOne({
-        where: { source: "kontor", external_ref: String(external_ref) },
-      });
-    }
-    if (!broker) {
-      return kontorError(res, 404, "NOT_FOUND", "No Kontor-sourced broker found for this broker_id/external_ref");
-    }
+    const isAffiliateSeller = Boolean(db.Affiliates) && seller instanceof db.Affiliates;
 
-    // Walk the broker chain upward, same traversal the existing commission
-    // engine uses: seller first, then each UserReferrals parent, up to 5 levels.
+    // Walk the chain upward, same traversal the existing commission engine
+    // uses: seller first, then each UserReferrals parent, up to 5 levels.
+    // The seller level is the exact record Kontor referenced. Every level
+    // above is booked against its broker record when it has one, otherwise
+    // against its affiliate record. Rows for an affiliate level keep
+    // broker_id null, same as the in-house landing_page flow, and the
+    // response names it by affiliate_id instead.
     const activeLevels = [];
-    let currentUserId = broker.user_id;
+    let currentUserId = seller.user_id;
     while (currentUserId && activeLevels.length < BROKER_LEVELS) {
-      const levelBroker = await db.Brokers.findOne({ where: { user_id: currentUserId } });
-      activeLevels.push({ id: levelBroker ? levelBroker.id : null, user_id: currentUserId });
+      let levelBrokerId = null;
+      let levelAffiliateId = null;
+      if (activeLevels.length === 0) {
+        if (isAffiliateSeller) levelAffiliateId = seller.id;
+        else levelBrokerId = seller.id;
+      } else {
+        const levelBroker = await db.Brokers.findOne({ where: { user_id: currentUserId } });
+        if (levelBroker) {
+          levelBrokerId = levelBroker.id;
+        } else if (db.Affiliates) {
+          const levelAffiliate = await db.Affiliates.findOne({ where: { user_id: currentUserId } });
+          levelAffiliateId = levelAffiliate ? levelAffiliate.id : null;
+        }
+      }
+      activeLevels.push({ id: levelBrokerId, affiliate_id: levelAffiliateId, user_id: currentUserId });
 
       const ref = await db.UserReferrals.findOne({ where: { user_id: currentUserId } });
       currentUserId = ref?.parent_user_id || null;
@@ -130,10 +148,14 @@ const CaptureKontorOrder = async (req, res) => {
       activeBase = STRUCTURE_SHARE_PERCENTAGES.slice(0, activeLevels.length);
     } else {
       const serviceType = ORDER_TYPE_TO_SERVICE_TYPE[orderType];
+      // Same table choice as the in-house capture-order: an affiliate's own
+      // order is split with the affiliate commission table, every other
+      // order with the broker one.
+      const CommissionTable = isAffiliateSeller ? db.AdminVariableAffiliateCommission : db.AdminVariableBrokerCommission;
       let basePercentages = [50, 20, 15, 10, 5];
       if (serviceType) {
-        await db.AdminVariableBrokerCommission.sync();
-        const commissionRecords = await db.AdminVariableBrokerCommission.findAll({
+        await CommissionTable.sync();
+        const commissionRecords = await CommissionTable.findAll({
           where: { service_type: serviceType },
           order: [["level", "ASC"]],
         });
@@ -185,6 +207,7 @@ const CaptureKontorOrder = async (req, res) => {
       distribution.push({
         level: i + 1,
         broker_id: currentBroker.id,
+        affiliate_id: currentBroker.affiliate_id,
         user_id: currentBroker.user_id,
         commission_percent: commissionPercent,
         commission_amount: commissionAmount,
@@ -226,10 +249,11 @@ const CaptureKontorOrder = async (req, res) => {
     await db.BrokerCommissionHistory.bulkCreate(rowsToInsert, { ignoreDuplicates: true });
 
     const sellerRowData = rowsToInsert[0];
-    if (sellerRowData?.broker_id) {
-      await db.Brokers.increment(
+    if (sellerRowData) {
+      const SellerTable = isAffiliateSeller ? db.Affiliates : db.Brokers;
+      await SellerTable.increment(
         { total_commission_amount: sellerRowData.commission_amount },
-        { where: { id: sellerRowData.broker_id } }
+        { where: { id: seller.id } }
       );
     }
 

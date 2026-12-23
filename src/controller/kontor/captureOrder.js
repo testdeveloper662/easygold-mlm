@@ -2,6 +2,7 @@ const db = require("../../models");
 const { kontorError } = require("../../utils/kontorErrorCodes");
 const { splitCommissionByPercent } = require("../../utils/kontorCommissionRounding");
 const { findKontorBroker } = require("../../utils/kontorBrokerUpdateHelper");
+const { toReference, findBookingByEntryId, bookRowsAtomically } = require("../../utils/kontorBookingHelper");
 
 // orderType is now sent directly by Kontor (confirmed) — it already IS our
 // internal order_type string, no channel-name translation needed. This just
@@ -69,6 +70,7 @@ const CaptureKontorOrder = async (req, res) => {
       product = {},
       amounts = {},
       commission = {},
+      corrects_entry_id,
     } = req.body;
 
     // Accepted from the body (documented contract) or the Idempotency-Key
@@ -94,24 +96,36 @@ const CaptureKontorOrder = async (req, res) => {
 
     // QK-14/QK-18: defaults to a regular "commission" record; "structure_share"
     // is the QK-18 contract-partner record (see STRUCTURE_SHARE_PERCENTAGES).
-    const basisKind = rawBasisKind || DEFAULT_BASIS_KIND;
+    let basisKind = rawBasisKind || DEFAULT_BASIS_KIND;
     if (!VALID_BASIS_KINDS.has(basisKind)) {
       return kontorError(res, 400, "VALIDATION_ERROR", "commission.basis_kind must be 'commission', 'manual_share' or 'structure_share'");
     }
-    const isStructureShare = basisKind === "structure_share";
 
     // Idempotency: dedupe against Kontor's idempotency_key before booking
     // any commission — a retried push, or a resend of an already-processed
-    // event, returns the existing booking instead of double-booking.
+    // event, returns the existing booking instead of double-booking. No
+    // expiry: the same key days later still returns the first reference.
     const existing = await db.BrokerCommissionHistory.findOne({
       where: { kontor_idempotency_key: String(idempotency_key), is_seller: true },
     });
     if (existing) {
       return res.status(200).json({
         success: true,
-        reference: `MLM-TX-${String(existing.id).padStart(6, "0")}`,
+        reference: toReference(existing.id),
         distribution: [],
       });
+    }
+
+    // Same entry_id under a different idempotency_key: rejected before
+    // anything is booked (an entry_id identifies exactly one booking).
+    const entryTaken = await findBookingByEntryId(entry_id);
+    if (entryTaken) {
+      return kontorError(
+        res,
+        409,
+        "ALREADY_EXISTS",
+        `entry_id ${entry_id} is already booked under a different idempotency_key (reference ${toReference(entryTaken.id)}). Nothing was booked.`
+      );
     }
 
     // broker_id / affiliate_id are what we return from /broker/register and
@@ -125,6 +139,36 @@ const CaptureKontorOrder = async (req, res) => {
     }
     const isAffiliateSeller = Boolean(db.Affiliates) && seller instanceof db.Affiliates;
 
+    // A partial credit (corrects_entry_id set, negative figures) is split
+    // over the ORIGINAL booking's levels and percentages, exactly like the
+    // reverse call, not over today's upline: it must claw back from the same
+    // people, in the same proportions, even if the chain changed since. It
+    // also inherits the original's basis_kind. The original must exist and
+    // belong to the same seller, otherwise nothing is booked.
+    let originalRows = null;
+    if (corrects_entry_id) {
+      const originalSellerRow = await db.BrokerCommissionHistory.findOne({
+        where: { kontor_entry_id: String(corrects_entry_id), is_seller: true },
+      });
+      if (!originalSellerRow) {
+        return kontorError(res, 404, "NOT_FOUND", `No booking found for corrects_entry_id ${corrects_entry_id}. Nothing was booked.`);
+      }
+      if (String(originalSellerRow.user_id) !== String(seller.user_id)) {
+        return kontorError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          `corrects_entry_id ${corrects_entry_id} belongs to a different broker/affiliate than this record. Nothing was booked.`
+        );
+      }
+      originalRows = await db.BrokerCommissionHistory.findAll({
+        where: { kontor_idempotency_key: originalSellerRow.kontor_idempotency_key },
+        order: [["id", "ASC"]],
+      });
+      basisKind = originalSellerRow.basis_kind || basisKind;
+    }
+    const isStructureShare = basisKind === "structure_share";
+
     // Walk the chain upward, same traversal the existing commission engine
     // uses: seller first, then each UserReferrals parent, up to 5 levels.
     // The seller level is the exact record Kontor referenced. Every level
@@ -133,7 +177,19 @@ const CaptureKontorOrder = async (req, res) => {
     // broker_id null, same as the in-house landing_page flow, and the
     // response names it by affiliate_id instead.
     const activeLevels = [];
-    let currentUserId = seller.user_id;
+    let currentUserId = originalRows ? null : seller.user_id;
+    if (originalRows) {
+      // originalRows is ordered by id ASC and a booking always inserts its
+      // seller row first, so index 0 is the seller (same as the reverse call).
+      for (const row of originalRows) {
+        let levelAffiliateId = null;
+        if (!row.broker_id && db.Affiliates) {
+          const levelAffiliate = await db.Affiliates.findOne({ where: { user_id: row.user_id } });
+          levelAffiliateId = levelAffiliate ? levelAffiliate.id : null;
+        }
+        activeLevels.push({ id: row.broker_id, affiliate_id: levelAffiliateId, user_id: row.user_id });
+      }
+    }
     while (currentUserId && activeLevels.length < BROKER_LEVELS) {
       let levelBrokerId = null;
       let levelAffiliateId = null;
@@ -156,7 +212,9 @@ const CaptureKontorOrder = async (req, res) => {
     }
 
     let activeBase;
-    if (isStructureShare) {
+    if (originalRows) {
+      activeBase = originalRows.map((row) => Number(row.commission_percent) || 0);
+    } else if (isStructureShare) {
       // Fixed table, not the admin-configured one — the seller is always 0%
       // here regardless of order type, and a missing level's percentage is
       // simply dropped rather than rolled up to the seller.
@@ -189,6 +247,9 @@ const CaptureKontorOrder = async (req, res) => {
     const tree = activeLevels.map((b) => b.id).join("->");
     const noteData = {
       entry_id: entry_id ?? null,
+      // Kept so the commission history labels a partial credit as a
+      // reversal of its original order (kontorReversalLabel.js).
+      corrects_entry_id: corrects_entry_id ?? null,
       orderType,
       order,
       product,
@@ -261,34 +322,27 @@ const CaptureKontorOrder = async (req, res) => {
       });
     }
 
-    await db.BrokerCommissionHistory.bulkCreate(rowsToInsert, { ignoreDuplicates: true });
-
+    // All level rows and the seller's running total in one transaction: a
+    // concurrent duplicate entry_id (which slips past the pre-check above)
+    // rolls the whole booking back instead of leaving upline rows behind.
     const sellerRowData = rowsToInsert[0];
-    if (sellerRowData) {
-      const SellerTable = isAffiliateSeller ? db.Affiliates : db.Brokers;
+    const SellerTable = isAffiliateSeller ? db.Affiliates : db.Brokers;
+    const referenceRow = await bookRowsAtomically(rowsToInsert, idempotency_key, async (transaction) => {
+      if (!sellerRowData) return;
       await SellerTable.increment(
         { total_commission_amount: sellerRowData.commission_amount },
-        { where: { id: seller.id } }
+        { where: { id: seller.id }, transaction }
       );
-    }
-
-    // Re-fetch rather than trust bulkCreate's returned instances: MySQL's
-    // auto-increment counter still advances for a row ignoreDuplicates
-    // skips, so Sequelize can't reliably back-fill ids across a batch where
-    // one row collided (e.g. a reused kontor_entry_id) — this is the only
-    // way to get the seller row's real id for the reference.
-    const referenceRow = await db.BrokerCommissionHistory.findOne({
-      where: { kontor_idempotency_key: String(idempotency_key), is_seller: true },
     });
 
     if (!referenceRow) {
-      console.error(`[Kontor] capture-order insert produced no seller row for idempotency_key=${idempotency_key}, entry_id=${entry_id} — likely a kontor_entry_id collision with an unrelated booking.`);
-      return kontorError(res, 409, "ALREADY_EXISTS", "entry_id conflicts with an existing, unrelated booking.");
+      console.error(`[Kontor] capture-order rolled back for idempotency_key=${idempotency_key}, entry_id=${entry_id}: entry_id already booked.`);
+      return kontorError(res, 409, "ALREADY_EXISTS", `entry_id ${entry_id} is already booked under a different idempotency_key. Nothing was booked.`);
     }
 
     return res.status(200).json({
       success: true,
-      reference: `MLM-TX-${String(referenceRow.id).padStart(6, "0")}`,
+      reference: toReference(referenceRow.id),
       distribution,
     });
   } catch (error) {

@@ -1,6 +1,7 @@
 const db = require("../../models");
 const { kontorError } = require("../../utils/kontorErrorCodes");
 const { splitCommissionByPercent } = require("../../utils/kontorCommissionRounding");
+const { toReference, findBookingByEntryId, bookRowsAtomically } = require("../../utils/kontorBookingHelper");
 
 const centsToAmount = (cents) => (cents === undefined || cents === null ? null : Math.round(Number(cents)) / 100);
 
@@ -34,31 +35,58 @@ const ReverseKontorOrder = async (req, res) => {
     if (existingReversal) {
       return res.status(200).json({
         success: true,
-        reference: `MLM-TX-${String(existingReversal.id).padStart(6, "0")}`,
+        reference: toReference(existingReversal.id),
         offset_against_payout: true,
       });
     }
 
-    // Find the original seller row via corrects_entry_id (Kontor's ULID) or
-    // corrects_reference (our own MLM-TX-<id> string), then use its
-    // idempotency_key to pull every level of the original booking.
-    let originalSellerRow = null;
+    // Same entry_id under a different idempotency_key: rejected before
+    // anything is booked (an entry_id identifies exactly one booking).
+    const entryTaken = await findBookingByEntryId(entry_id);
+    if (entryTaken) {
+      return kontorError(
+        res,
+        409,
+        "ALREADY_EXISTS",
+        `entry_id ${entry_id} is already booked under a different idempotency_key (reference ${toReference(entryTaken.id)}). Nothing was booked.`
+      );
+    }
+
+    // Find the original seller row via corrects_entry_id (Kontor's ULID)
+    // and/or corrects_reference (our own MLM-TX-<id> string), then use its
+    // idempotency_key to pull every level of the original booking. When both
+    // are sent they must name the same booking; a mismatch (or one of them
+    // pointing nowhere) is rejected rather than silently picking one.
+    let byEntryId = null;
+    let byReference = null;
     if (corrects_entry_id) {
-      originalSellerRow = await db.BrokerCommissionHistory.findOne({
+      byEntryId = await db.BrokerCommissionHistory.findOne({
         where: { kontor_entry_id: String(corrects_entry_id), is_seller: true },
       });
     }
-    if (!originalSellerRow && corrects_reference) {
+    if (corrects_reference) {
       const originalId = parseReferenceId(corrects_reference);
       if (originalId) {
-        originalSellerRow = await db.BrokerCommissionHistory.findOne({
+        byReference = await db.BrokerCommissionHistory.findOne({
           where: { id: originalId, is_seller: true },
         });
       }
     }
-    if (!originalSellerRow) {
-      return kontorError(res, 404, "NOT_FOUND", "No original booking found for this corrects_entry_id/corrects_reference");
+    if ((corrects_entry_id && !byEntryId) || (corrects_reference && !byReference)) {
+      const missing = [corrects_entry_id && !byEntryId ? `corrects_entry_id ${corrects_entry_id}` : null, corrects_reference && !byReference ? `corrects_reference ${corrects_reference}` : null]
+        .filter(Boolean)
+        .join(" and ");
+      return kontorError(res, 404, "NOT_FOUND", `No original booking found for ${missing}. Nothing was booked.`);
     }
+    if (byEntryId && byReference && byEntryId.id !== byReference.id) {
+      return kontorError(
+        res,
+        400,
+        "VALIDATION_ERROR",
+        `corrects_entry_id ${corrects_entry_id} (${toReference(byEntryId.id)}) and corrects_reference ${corrects_reference} point to different bookings. Nothing was booked.`
+      );
+    }
+    const originalSellerRow = byEntryId || byReference;
 
     const originalRows = await db.BrokerCommissionHistory.findAll({
       where: { kontor_idempotency_key: originalSellerRow.kontor_idempotency_key },
@@ -137,38 +165,34 @@ const ReverseKontorOrder = async (req, res) => {
       };
     });
 
-    await db.BrokerCommissionHistory.bulkCreate(reversalRows, { ignoreDuplicates: true });
-
+    // All reversal rows and the seller's running total in one transaction: a
+    // concurrent duplicate entry_id (which slips past the pre-check above)
+    // rolls the whole reversal back instead of leaving upline rows behind.
     const sellerReversal = reversalRows.find((r) => r.is_seller);
-    if (sellerReversal?.broker_id) {
-      await db.Brokers.increment(
-        { total_commission_amount: sellerReversal.commission_amount },
-        { where: { id: sellerReversal.broker_id } }
-      );
-    } else if (sellerReversal?.user_id && db.Affiliates) {
-      // A Kontor seller row without broker_id is an affiliate's own booking
-      // (see captureOrder.js), so the reversal comes off the affiliate's total.
-      await db.Affiliates.increment(
-        { total_commission_amount: sellerReversal.commission_amount },
-        { where: { user_id: sellerReversal.user_id, source: "kontor" } }
-      );
-    }
-
-    // Re-fetch rather than trust bulkCreate's returned instances — see
-    // captureOrder.js for why ids can't be trusted across a batch where
-    // ignoreDuplicates silently skipped a row.
-    const referenceRow = await db.BrokerCommissionHistory.findOne({
-      where: { kontor_idempotency_key: String(idempotency_key), is_seller: true },
+    const referenceRow = await bookRowsAtomically(reversalRows, idempotency_key, async (transaction) => {
+      if (sellerReversal?.broker_id) {
+        await db.Brokers.increment(
+          { total_commission_amount: sellerReversal.commission_amount },
+          { where: { id: sellerReversal.broker_id }, transaction }
+        );
+      } else if (sellerReversal?.user_id && db.Affiliates) {
+        // A Kontor seller row without broker_id is an affiliate's own booking
+        // (see captureOrder.js), so the reversal comes off the affiliate's total.
+        await db.Affiliates.increment(
+          { total_commission_amount: sellerReversal.commission_amount },
+          { where: { user_id: sellerReversal.user_id, source: "kontor" }, transaction }
+        );
+      }
     });
 
     if (!referenceRow) {
-      console.error(`[Kontor] capture-order/reverse insert produced no seller row for idempotency_key=${idempotency_key}, entry_id=${entry_id} — likely a kontor_entry_id collision with an unrelated booking.`);
-      return kontorError(res, 409, "ALREADY_EXISTS", "entry_id conflicts with an existing, unrelated booking.");
+      console.error(`[Kontor] capture-order/reverse rolled back for idempotency_key=${idempotency_key}, entry_id=${entry_id}: entry_id already booked.`);
+      return kontorError(res, 409, "ALREADY_EXISTS", `entry_id ${entry_id} is already booked under a different idempotency_key. Nothing was booked.`);
     }
 
     return res.status(200).json({
       success: true,
-      reference: `MLM-TX-${String(referenceRow.id).padStart(6, "0")}`,
+      reference: toReference(referenceRow.id),
       // Hartmann & Benz only releases a transaction to us after shipment and
       // the 14-day withdrawal period, so by the time a reversal reaches us
       // the original is always already payable/paid — this always offsets

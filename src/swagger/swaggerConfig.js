@@ -818,7 +818,8 @@ const swaggerDefinition = {
         description: "One record per order line and event. All amounts are in cents. VAT is fully decided by Kontor before the order is paid — we never compute it. Corrections/refunds are never deleted — they arrive as a new record with negative amounts and corrects_entry_id pointing to the original entry_id, through this same endpoint.",
         properties: {
           idempotency_key: { type: "string", description: "Also accepted as the Idempotency-Key header", example: "order_line:4711:2:paid" },
-          entry_id: { type: "string", description: "Kontor's own transaction ID (a ULID)", example: "01J9ZK6Q8R3W5T2Y7M4N1B0C9D" },
+          entry_id: { type: "string", description: "Kontor's own transaction ID (a ULID). Identifies exactly one booking: reused under a different idempotency_key it is rejected with ALREADY_EXISTS.", example: "01J9ZK6Q8R3W5T2Y7M4N1B0C9D" },
+          corrects_entry_id: { type: "string", nullable: true, description: "Only for a partial credit (negative figures): entry_id of the original booking. The credit is split with that booking's levels and percentages. NOT_FOUND if no such booking, VALIDATION_ERROR if it belongs to a different broker/affiliate.", example: null },
           broker_id: { type: "integer", description: "Our own broker id, as returned by /broker/register. Preferred over external_ref", example: 14 },
           affiliate_id: { type: "integer", description: "Our own affiliate id, as returned by /broker/register with account_type \"affiliate\". Send it instead of broker_id for an affiliate's own order (e.g. landing_page). The affiliate is booked as the seller; the upline is split with the affiliate commission table", example: 52 },
           external_ref: { type: "string", description: "Fallback if broker_id / affiliate_id isn't available", example: "60123" },
@@ -879,7 +880,7 @@ const swaggerDefinition = {
       KontorCaptureOrderReverseRequest: {
         type: "object",
         required: ["idempotency_key"],
-        description: "Requires corrects_entry_id or corrects_reference (or both) to locate the original booking.",
+        description: "Requires corrects_entry_id or corrects_reference to locate the original booking. If both are sent, they must point to the same booking (VALIDATION_ERROR otherwise).",
         properties: {
           idempotency_key: { type: "string", description: "Unique key for this reversal — also accepted as the Idempotency-Key header", example: "order_line:4711:2:refunded:1" },
           entry_id: { type: "string", description: "Kontor's own ID for this reversal event (a ULID)", example: "01JA0C3M8P2Q7R9S1T4U6V8W0X" },

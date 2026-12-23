@@ -37,6 +37,14 @@ const getOurDailyTotals = async (targetDate) => {
       [db.sequelize.fn("COUNT", db.sequelize.col("broker_commission_histories.id")), "row_count"],
       [db.sequelize.fn("SUM", db.sequelize.col("order_amount")), "total_order_amount"],
       [db.sequelize.fn("SUM", db.sequelize.col("commission_amount")), "total_commission_amount"],
+      // Seller-only figures: Kontor stores only the seller of a record, so
+      // these count each record once (the seller row) instead of once per
+      // level. Each row is rounded to cents before summing because the
+      // amount columns are FLOAT; reversals/credits are negative rows and
+      // net out the same way as everywhere else.
+      [db.sequelize.literal("SUM(CASE WHEN is_seller = 1 THEN 1 ELSE 0 END)"), "seller_row_count"],
+      [db.sequelize.literal("SUM(CASE WHEN is_seller = 1 THEN ROUND(order_amount * 100) ELSE 0 END)"), "seller_net_cents"],
+      [db.sequelize.literal("SUM(CASE WHEN is_seller = 1 THEN ROUND(profit_amount * 100) ELSE 0 END)"), "seller_basis_cents"],
     ],
     group: ["broker_id", "user_id", "basis_kind"],
     raw: true,
@@ -90,10 +98,16 @@ const getOurDailyTotals = async (targetDate) => {
         manual_share_cents: 0,
         structure_share_count: 0,
         structure_share_cents: 0,
+        seller_order_count: 0,
+        seller_net_cents: 0,
+        seller_basis_cents: 0,
       };
     }
 
     const entry = byBroker[key];
+    entry.seller_order_count += Number(r.seller_row_count) || 0;
+    entry.seller_net_cents += Number(r.seller_net_cents) || 0;
+    entry.seller_basis_cents += Number(r.seller_basis_cents) || 0;
     const rowCount = Number(r.row_count) || 0;
     const orderAmount = Number(r.total_order_amount) || 0;
     const commissionAmount = Number(r.total_commission_amount) || 0;
@@ -132,6 +146,9 @@ const getOurDailyTotals = async (targetDate) => {
       acc.manual_share_cents += b.manual_share_cents;
       acc.structure_share_count += b.structure_share_count;
       acc.structure_share_cents += b.structure_share_cents;
+      acc.seller_order_count += b.seller_order_count;
+      acc.seller_net_cents += b.seller_net_cents;
+      acc.seller_basis_cents += b.seller_basis_cents;
       return acc;
     },
     {
@@ -144,6 +161,9 @@ const getOurDailyTotals = async (targetDate) => {
       manual_share_cents: 0,
       structure_share_count: 0,
       structure_share_cents: 0,
+      seller_order_count: 0,
+      seller_net_cents: 0,
+      seller_basis_cents: 0,
     }
   );
   totals.total_order_amount = Math.round(totals.total_order_amount * 100) / 100;

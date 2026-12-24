@@ -2,7 +2,7 @@ const db = require("../../models");
 const { kontorError } = require("../../utils/kontorErrorCodes");
 const { splitCommissionByPercent } = require("../../utils/kontorCommissionRounding");
 const { findKontorBroker } = require("../../utils/kontorBrokerUpdateHelper");
-const { toReference, findBookingByEntryId, bookRowsAtomically } = require("../../utils/kontorBookingHelper");
+const { toReference, findBookingByEntryId, buildDistributionFromBooking, bookRowsAtomically } = require("../../utils/kontorBookingHelper");
 
 // orderType is now sent directly by Kontor (confirmed) — it already IS our
 // internal order_type string, no channel-name translation needed. This just
@@ -104,7 +104,9 @@ const CaptureKontorOrder = async (req, res) => {
     // Idempotency: dedupe against Kontor's idempotency_key before booking
     // any commission — a retried push, or a resend of an already-processed
     // event, returns the existing booking instead of double-booking. No
-    // expiry: the same key days later still returns the first reference.
+    // expiry: the same key days later still returns the first reference and
+    // the original distribution (replayed: true), so Kontor can still check
+    // the amounts if the first answer never reached them.
     const existing = await db.BrokerCommissionHistory.findOne({
       where: { kontor_idempotency_key: String(idempotency_key), is_seller: true },
     });
@@ -112,7 +114,8 @@ const CaptureKontorOrder = async (req, res) => {
       return res.status(200).json({
         success: true,
         reference: toReference(existing.id),
-        distribution: [],
+        replayed: true,
+        distribution: await buildDistributionFromBooking(idempotency_key),
       });
     }
 

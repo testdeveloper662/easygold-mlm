@@ -9,6 +9,40 @@ const findBookingByEntryId = async (entryId) => {
   return db.BrokerCommissionHistory.findOne({ where: { kontor_entry_id: String(entryId) } });
 };
 
+const toCents2 = (value) => Math.round(Number(value || 0) * 100) / 100;
+
+// The per-level distribution of an already-booked capture-order, rebuilt from
+// its stored rows, so a resent record answers with the same figures as the
+// first call (Kontor may never have received that first answer). Same shape
+// as the distribution captureOrder.js builds; a level without a broker record
+// is named by its affiliate_id, looked up by user_id.
+const buildDistributionFromBooking = async (idempotencyKey) => {
+  const rows = await db.BrokerCommissionHistory.findAll({
+    where: { kontor_idempotency_key: String(idempotencyKey) },
+    order: [["id", "ASC"]],
+  });
+  const distribution = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    let affiliateId = null;
+    if (!row.broker_id && row.user_id && db.Affiliates) {
+      const affiliate = await db.Affiliates.findOne({ where: { user_id: row.user_id } });
+      affiliateId = affiliate ? affiliate.id : null;
+    }
+    distribution.push({
+      level: i + 1,
+      broker_id: row.broker_id || null,
+      affiliate_id: affiliateId,
+      user_id: row.user_id,
+      commission_percent: toCents2(row.commission_percent),
+      commission_amount: toCents2(row.commission_amount),
+      is_seller: Boolean(row.is_seller),
+      basis_kind: row.basis_kind,
+    });
+  }
+  return distribution;
+};
+
 class EntryIdConflictError extends Error {}
 
 // Books every level row of one Kontor booking (capture-order or reverse) as
@@ -40,4 +74,4 @@ const bookRowsAtomically = async (rows, idempotencyKey, applySellerTotal) => {
   }
 };
 
-module.exports = { toReference, findBookingByEntryId, bookRowsAtomically };
+module.exports = { toReference, findBookingByEntryId, buildDistributionFromBooking, bookRowsAtomically };

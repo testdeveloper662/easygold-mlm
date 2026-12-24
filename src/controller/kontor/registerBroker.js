@@ -39,6 +39,13 @@ const sendInvitationEmail = async (user, languageForApi) => {
   await SendEmailHelper(subject, htmlContent, user.user_email);
 };
 
+// Both ids are always in the answer, the one that doesn't apply as null
+// (affiliate: affiliate_id set, broker_id null), same as the partner lookup.
+const accountIds = (isAffiliate, id) => ({
+  broker_id: isAffiliate ? null : id,
+  affiliate_id: isAffiliate ? id : null,
+});
+
 // root_partner arrives as a JSON boolean, but a "true"/"false" string is
 // accepted too. Anything else (incl. missing) means "not sent".
 const parseRootPartnerFlag = (value) => {
@@ -136,7 +143,7 @@ const RegisterKontorBroker = async (req, res) => {
       return res.status(200).json({
         success: true,
         account_type: isAffiliate ? "affiliate" : "broker",
-        ...(isAffiliate ? { affiliate_id: existing.id } : { broker_id: existing.id }),
+        ...accountIds(isAffiliate, existing.id),
         user_id: existing.user_id,
         referral_code: existing.referral_code,
         created: false,
@@ -176,7 +183,7 @@ const RegisterKontorBroker = async (req, res) => {
           code: "ALREADY_EXISTS",
           message: `A ${isAffiliate ? "affiliate" : "broker"} with this email already exists. Returning the existing record.`,
           account_type: isAffiliate ? "affiliate" : "broker",
-          ...(isAffiliate ? { affiliate_id: existingRecordForEmail.id } : { broker_id: existingRecordForEmail.id }),
+          ...accountIds(isAffiliate, existingRecordForEmail.id),
           user_id: existingRecordForEmail.user_id,
           referral_code: existingRecordForEmail.referral_code,
           created: false,
@@ -327,7 +334,7 @@ const RegisterKontorBroker = async (req, res) => {
     return res.status(200).json({
       success: true,
       account_type: isAffiliate ? "affiliate" : "broker",
-      ...(isAffiliate ? { affiliate_id: record.id } : { broker_id: record.id }),
+      ...accountIds(isAffiliate, record.id),
       user_id,
       // The exact value to send as referralCode when registering this
       // broker's/affiliate's own referred partners — resolveParentByReferralCode
